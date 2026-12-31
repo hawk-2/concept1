@@ -1,0 +1,6 @@
+Shared and hit-confirmation cues.
+step_*, jump, land, catch, scrape, dash, start, hurt: art/sounds/build_feedback.js, synthesis with CC0
+  recordings layered in (listed in docs/ASSETS.md).
+hit_*, eliminated: art/audio/build_sounds.py, synthesis.
+knife_heavy_kill: art/sounds/build_assembly.js, synthesis only, no recordings.
+ignite, hover, boost, leap, headshot: art/sounds/build_rigs.js, synthesis only, no recordings.

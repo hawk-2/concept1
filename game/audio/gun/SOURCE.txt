@@ -1,0 +1,12 @@
+Gun and weapon sounds, 16-bit mono.
+shot_*, remote_*, impact_*, shot_tail: art/audio/build_sounds.py, synthesis.
+reload_out, reload_in, reload_bolt: art/audio/build_sounds.py, layered on the CC0 recordings in art/audio/src
+  (listed in docs/ASSETS.md).
+sniper_{1,2}, sniper_remote_*, sniper_mag_*, sniper_bolt_*, pistol_{1,2,3}, pistol_remote_*, pistol_mag_*, pistol_slide,
+  knife_{1,2,3}, knife_armour_*, knife_wall_*, switch_*, casing_*: art/sounds/build_weapons.js, synthesis only,
+  no recordings. switch_* is the holster alone: the draw is the pieces below.
+{rifle,sniper,pistol,knife}_unfold, rifle_{stock,barrel}_lock, rifle_magazine_seat, {rifle,sniper,pistol,knife}_lock,
+  sniper_{magazine_seat,barrel_lock,scope_lock,bipod_lock}, pistol_slide_snap, knife_segment_{1,2,3},
+  knife_heavy_{windup,thrust,armour,wall,remote}_{1,2}: art/sounds/build_assembly.js, synthesis only, no recordings.
+knife_idle, knife_charge_*, knife_heavy_charge, knife_discharge_* and knife_heavy_discharge_*:
+  art/sounds/build_places.js, synthesis only, no recordings.

@@ -1,0 +1,6 @@
+**
+!build/
+!build/linux/
+!build/linux/VerticalFPS.x86_64
+!build/linux/VerticalFPS.pck
+!Dockerfile

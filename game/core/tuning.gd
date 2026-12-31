@@ -1,0 +1,169 @@
+extends RefCounted
+
+const STAND_HEIGHT := 1.8
+const CROUCH_HEIGHT := 1.0
+const BODY_RADIUS := 0.35
+# Shots test a more generous capsule than the one that touches walls.
+const HIT_RADIUS := 0.55
+const HIT_PADDING := 0.1 # extra height above the head and below the feet
+const STAND_EYE := 1.6
+const CROUCH_EYE := 0.8
+const GROUND_SPEED := 5.5
+const GROUND_CROUCH_SPEED := 3.0
+# Gravity rises with the square of the speed-up, so jumps keep their height.
+const JUMP_SPEED := 7.5
+const GRAVITY := 31.5
+const PITCH_LIMIT := deg_to_rad(89.0)
+
+const DOUBLE_TAP_WINDOW := 0.32
+const FLIGHT_SPEED := 11.0
+const FLIGHT_RISE_SPEED := 9.0
+const FLIGHT_DESCEND_SPEED := 11.0
+const BOOST_SPEED := 19.5
+const BOOST_RISE_SPEED := 13.0
+const BOOST_DESCEND_SPEED := 18.0
+const BOOST_KICK := 2.0
+const FLIGHT_ACCELERATION := 45.0 # thrust along the way it is already going, or from rest
+# The jetpack is heavy: asking for a new direction first sheds the old speed at FLIGHT_TURN_BRAKE, and thrust
+# the new way only builds once the old speed is under FLIGHT_TURN_SPEED. Applies to level and vertical motion.
+const FLIGHT_TURN_BRAKE := 26.0
+const FLIGHT_TURN_SPEED := 3.0
+const FLIGHT_TURN_ANGLE := deg_to_rad(50.0) # a wish this far off the motion counts as a new direction
+const BOOST_ACCELERATION := 45.0 # from cruise to full boost in about 0.15 s, after the kick
+const FLIGHT_GLIDE_DECELERATION := 32.0
+const BOOST_RELEASE_DECELERATION := 36.0
+const FLIGHT_VERTICAL_ACCELERATION := 60.0
+const FLIGHT_VERTICAL_DECELERATION := 52.0
+const BOOST_DURATION := 2.0
+const BOOST_RECHARGE := 3.0
+
+# The jetpack has no booster. Thrust burns a tank; the tank refills only while standing on a surface.
+# An empty tank drops the body: it falls and steers like a jump until it lands.
+# jetpack.fuel stays the 0..1 gauge the HUD, the sounds and the net state already read; jetpack.boosting stays false.
+# Player.flight_ceiling (metres, set by the match from the arena layout's JET_CEILING) caps the jetpack's height:
+# upward thrust fades to nothing over the last FLIGHT_CEILING_FADE metres below it.
+const FLIGHT_FUEL_TIME := 4.0 # seconds off the ground on one tank
+const FLIGHT_REFUEL_TIME := 2.3 # empty to full, whenever the engine is off
+const FLIGHT_START_FUEL := 0.15 # share of a tank needed to start the engine in the air
+const FLIGHT_REFUEL_DELAY := 0.25 # after landing, before the refill starts
+const FLIGHT_CEILING_DEFAULT := 1000.0 # no height limit: the arena's own ceiling is the only one
+const FLIGHT_CEILING_FADE := 2.0
+
+const CLIMBABLE_LAYER := 1
+const CLIMB_SPEED := 10.0 # the average; the body moves in pulls, see CLIMB_PULL
+const WALL_GRAB_REACH := 1.2
+const WALL_MAX_NORMAL_Y := 0.26
+# Wall to body centre. The arms hold the body off the wall: a gap of 0.40 m.
+const WALL_STANDOFF := 0.75
+const WALL_GRAB_DIRECTIONS := 16
+const WALL_TRACK_REACH := WALL_STANDOFF + 0.20
+const WALL_CORNER_INSET := 0.12
+const WALL_MANTLE_RISE := 1.10
+const WALL_MANTLE_INSET := BODY_RADIUS + 0.08
+const WALL_CLEARANCE := 0.025
+const TRANSFER_REACH := 10.8
+const TRANSFER_SPEED := 18.0
+const TRANSFER_RECHARGE := 0.8
+# The arms move the body. A transfer runs in phases: the arms shoot out to the far wall, the claws
+# bite, the arms pull the body in, and it settles with a short heavy stop. The body stays where it
+# is until a claw holds. Climbing moves in pulls: each planted claw gives a surge that eases off.
+# Player fields that carry this to the arms, the sound and the opponent (net state "arm_at", "arm"):
+#   arm_target: Vector3  where the claws reach during a transfer, Vector3.ZERO when none
+#   arm_phase: int       0 none, 1 reach, 2 bite, 3 pull, 4 settle
+#   pull_count: int      rises by one each time a climbing claw plants (wraps at 4096)
+# "arm" packs them as arm_phase + pull_count * 8.
+const TRANSFER_ARM_TIME := 0.12 # reach, for the full TRANSFER_REACH; shorter reaches take less
+const TRANSFER_BITE_TIME := 0.06
+const TRANSFER_PULL_ACCELERATION := 160.0 # up to TRANSFER_SPEED
+const TRANSFER_SETTLE_TIME := 0.10
+const TRANSFER_SNAP_BACK_TIME := 0.10 # the arms come back when nothing can be reached
+const CLIMB_PULL_PERIOD := 0.30 # seconds between claw plants at full climbing input
+const CLIMB_PULL_PEAK := 1.7 # speed right after a plant, as a share of CLIMB_SPEED
+const CLIMB_PULL_LOW := 0.4 # speed just before the next plant
+const CLIMB_PULL_DELAY := 0.04 # at most this long from input to the first plant
+const WALL_LAUNCH_SPEED := 15.0
+const WALL_LAUNCH_DURATION := 0.23
+const WALL_DASH_SPEED := 18.0
+const WALL_DASH_DURATION := 0.45
+const WALL_DASH_OUTWARD_SPEED := 3.0
+const WALL_DEPARTURE_GUARD := 0.30
+# How far the body's center may slide past a wall's edge to look around it.
+const WALL_PEEK := 0.5
+# Feet hang this far below the lip after dropping off a ledge or grabbing near the top.
+const WALL_LEDGE_DROP := 1.0
+const WALL_INPUT_MIN := 0.15
+# How much of the held direction must point around a corner before the body follows it.
+const WALL_CORNER_INPUT := 0.25
+const WALL_LEAN := deg_to_rad(10.0)
+
+const MAGAZINE_SIZE := 30
+const FIRE_INTERVAL := 0.1
+const RELOAD_DURATION := 1.6
+const SHOT_RANGE := 200.0
+const ADS_BLEND_RATE := 16.0
+const FLASH_DURATION := 0.05
+# Recoil moves the real aim. The first shots climb most, then the pattern settles into a slow weave.
+# About 9 degrees of climb over a magazine, with under 0.25 degrees of sideways drift.
+const RECOIL_CLIMB := deg_to_rad(0.54)
+const RECOIL_CLIMB_LATE := deg_to_rad(0.23)
+const RECOIL_WEAVE := deg_to_rad(0.05)
+const RECOIL_ADS := 0.75
+const RECOIL_HOLD := 0.13 # after the last shot, before the aim settles back
+const RECOIL_RETURN := deg_to_rad(14.0) # per second
+const RECOIL_RESET := 0.30 # a pause this long starts the pattern over
+# Hip fire scatters inside a cone of this half angle. Sights are exact.
+const SPREAD_BASE := deg_to_rad(0.6)
+const SPREAD_MAX := deg_to_rad(1.1) # moving or a long burst
+# The head zone: a narrow upright segment at the top of the hit capsule, around the helmet.
+const HEAD_LOW := 0.30 # below standing or crouched height
+const HEAD_HIGH := 0.08 # above it
+const HEAD_RADIUS := 0.22
+# Getting hit flinches the real aim up and to one side, then puts it back.
+const FLINCH_HEAD := deg_to_rad(1.8)
+const FLINCH_BODY := deg_to_rad(0.25)
+const FLINCH_ADS := 0.6
+const FLINCH_REPEAT := 0.5 # for hits within FLINCH_MEMORY of the last
+const FLINCH_MEMORY := 0.6
+const FLINCH_RISE := 0.04
+const FLINCH_TIME := 0.25
+
+# Valorant's scale: at sensitivity 1, one mouse count turns the view 0.07 degrees.
+const DEGREES_PER_COUNT := 0.07
+const MOUSE_SENS := 0.4
+const ADS_SENS_MULT := 0.65
+const FOV := 80.0
+const ADS_FOV := 58.0
+const REMOTE_BLEND_RATE := 18.0
+const REMOTE_SNAP_DISTANCE := 8.0
+
+const LEVEL_MASK := 1 | 2
+const PLAYER_LAYER := 4
+const SHOT_MASK := LEVEL_MASK | PLAYER_LAYER
+
+# Weapons. A player carries one primary (rifle or sniper), the pistol and the knife.
+# PlayerCommand.weapon asks for a slot: 0 primary, 1 pistol, 2 knife, -1 no change.
+# The rifle's own numbers above (MAGAZINE_SIZE, FIRE_INTERVAL, RELOAD_DURATION) stay the source for the rifle.
+enum Weapon { RIFLE, SNIPER, PISTOL, KNIFE, KNIFE_HEAVY }
+# "speed" scales every top speed (walking, flying, climbing, not transfers or dashes) while that weapon is held.
+const WEAPONS := {
+	Weapon.RIFLE: {"name": "rifle", "speed": 1.0, "damage": 13, "head": 25, "interval": FIRE_INTERVAL, "magazine": MAGAZINE_SIZE,
+		"reload": RELOAD_DURATION, "auto": true, "range": SHOT_RANGE, "draw": 0.70},
+	# Two to the head or three to the body; the bolt is slow and heavy.
+	Weapon.SNIPER: {"name": "sniper", "speed": 0.9, "damage": 50, "head": 100, "interval": 1.2, "magazine": 5,
+		"reload": 2.6, "auto": false, "range": SHOT_RANGE, "draw": 0.85},
+	Weapon.PISTOL: {"name": "pistol", "speed": 1.08, "damage": 20, "head": 40, "interval": 0.16, "magazine": 12,
+		"reload": 1.2, "auto": false, "range": SHOT_RANGE, "draw": 0.40},
+	# No ammunition. The slash lands a little after the press.
+	Weapon.KNIFE: {"name": "knife", "speed": 1.18, "damage": 75, "head": 75, "interval": 0.55, "magazine": 0,
+		"reload": 0.0, "auto": false, "range": 2.4, "draw": 0.40},
+	# The knife's second attack (the aim button while the knife is held): slow, and it kills outright from behind.
+	# Not a carried weapon: it shares the knife's slot and model. "back" is the damage when it lands in the victim's back,
+	# meaning the attacker stands within KNIFE_BACK_ANGLE of straight behind the victim's facing.
+	Weapon.KNIFE_HEAVY: {"name": "knife_heavy", "speed": 1.18, "damage": 100, "head": 100, "back": 150, "interval": 1.10, "magazine": 0,
+		"reload": 0.0, "auto": false, "range": 2.4, "draw": 0.40},
+}
+const KNIFE_HIT_DELAY := 0.12
+const KNIFE_HEAVY_HIT_DELAY := 0.30 # the heavy swing winds up before it lands
+const KNIFE_BACK_ANGLE := deg_to_rad(60.0)
+const SNIPER_ADS_FOV := 22.0
+const SNIPER_HIP_SPREAD := deg_to_rad(3.0) # the sniper is only exact through the scope

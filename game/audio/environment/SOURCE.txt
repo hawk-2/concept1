@@ -1,0 +1,2 @@
+Ambience beds (*_bed, 8 s loops) and reflections (*_tail, *_slap) for the two environments: art/sounds/build_places.js,
+synthesis only, no recordings. They are this project's own work. 48 kHz, 16-bit, mono.
