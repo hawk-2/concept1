@@ -11,6 +11,9 @@ const Tuning := preload("res://core/tuning.gd")
 const Claw := preload("res://player/climber_arms/arm_claw.gd")
 
 const CLOSE := 0.03
+# In physics ticks. Nothing here may wait without an end: a run that hangs says less than one that fails.
+const READY_TICKS := 1200 # the match loaded, spawned and under control
+const RUN_TICKS := 5400 # the whole test; the script itself takes about 1500
 
 var _match
 var _player: Player
@@ -18,6 +21,8 @@ var _look_dir := Vector3.ZERO
 var _pace := 5.0
 var _late: Node
 var _fails := 0
+var _ran := 0 # ticks
+var _done := false
 var _plants := 0 # claw_planted signals so far
 # The reach being watched.
 var _side := -1 # of the claw that is out
@@ -48,13 +53,13 @@ func _ready() -> void:
 	await _wait(0.5)
 	Settings.practice_opponent = 0 # the saved choice may be a bot; this test needs the still target
 	Settings.map = "concrete"
+	Settings.rig = Player.Rig.CLIMBER # as the menu does; practice goes back to this one after any other request
 	main._practice()
-	while not (is_instance_valid(main._match) and is_instance_valid(main._match._local) and main._match._local.input_enabled):
-		await get_tree().physics_frame
+	if not await _until(func() -> bool: return is_instance_valid(main._match) and is_instance_valid(main._match._local) \
+			and main._match._local.rig == Player.Rig.CLIMBER and main._match._local.input_enabled):
+		_give_up("practice never gave a climber under control in %d ticks" % READY_TICKS)
+		return
 	_match = main._match
-	Net.request_rig(Player.Rig.CLIMBER)
-	while not (is_instance_valid(_match._local) and _match._local.rig == Player.Rig.CLIMBER and _match._local.input_enabled):
-		await get_tree().physics_frame
 	_player = _match._local
 	_player.look_without_capture = true
 	await _climb_script()
@@ -62,9 +67,30 @@ func _ready() -> void:
 	_check(_longs == 1, "the held key made one long reach (%d)" % _longs)
 	_check(_sides.size() == 2, "the arms take turns")
 	_check(_misses >= 1, "the script made a reach that found nothing (%d)" % _misses)
+	_end()
+
+
+func _end() -> void:
+	if _done:
+		return
+	_done = true
 	print("LIVE climber arms: %d failures" % _fails)
 	Net.leave()
 	get_tree().quit(1 if _fails > 0 else 0)
+
+
+func _give_up(why: String) -> void:
+	_check(false, why)
+	_end()
+
+
+# False when it has not come true within READY_TICKS.
+func _until(ready: Callable) -> bool:
+	for i in READY_TICKS:
+		if ready.call():
+			return true
+		await get_tree().physics_frame
+	return false
 
 
 func _late_script() -> GDScript:
@@ -129,6 +155,9 @@ func _hold(actions: Dictionary, seconds: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	_ran += 1
+	if _ran == RUN_TICKS: # also when a script error has ended the script above
+		_give_up("the test was not over after %d ticks" % RUN_TICKS)
 	if not is_instance_valid(_player) or not _player.input_enabled:
 		return
 	var dir := _look_dir.normalized()

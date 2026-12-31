@@ -3,6 +3,7 @@ extends Node3D
 const PlayerCommand = preload("res://player/player_command.gd")
 const Player = preload("res://player/player.gd")
 const Tuning = preload("res://core/tuning.gd")
+const Duel = preload("res://match/duel.gd")
 const DELTA := 1.0 / 60.0
 const LOOK_YAW := 0.35
 const LOOK_PITCH := -0.25
@@ -31,14 +32,49 @@ func _ready() -> void:
 	await _test_jetpack_weight()
 	await _test_tank()
 	await _test_heavy_turns()
+	await _test_strafe_bonus()
 	await _test_weapon_speed()
 	await _test_ceiling()
 	await _test_no_ceiling()
 	await _test_weapon_input()
 	await _test_remote()
 	await _test_smooth_view()
+	_test_practice_rig()
 	print("Core checks finished with %d failure(s)." % _failed)
 	get_tree().quit(0 if _failed == 0 else 1)
+
+
+# The rules behind the menu's rig choice: the player takes it, the bot the other.
+func _test_practice_rig() -> void:
+	for rig: int in [0, 1]:
+		var duel := Duel.new()
+		var dealt := {}
+		duel.spawned.connect(func(slot: int, dealt_rig: int, _life: int) -> void: dealt[slot] = dealt_rig)
+		duel.configure({"bind": "127.0.0.1", "countdown": "0"})
+		duel.add_player(0)
+		duel.choose_rig(0, rig)
+		duel.add_player(1)
+		_expect(dealt[0] == rig and dealt[1] == 1 - rig, "Rig %d: the player spawns in it, the bot in the other" % rig)
+		duel.tick(0.1)
+		dealt.clear()
+		duel.choose_rig(0, 1 - rig)
+		_expect(dealt.get(0) == 1 - rig and dealt.get(1) == rig, "A change in the match respawns both, swapped")
+		duel.choose_rig(1, 1 - rig)
+		_expect(duel.state.rigs == [1 - rig, rig], "The bot cannot pick")
+		for i in Duel.SCORE_LIMIT:
+			duel.lives[1].health = 1
+			duel.hit(1, 0)
+		duel.vote(0, duel.state.match_id, duel.lives[0].id)
+		duel.vote(1, duel.state.match_id, duel.lives[1].id)
+		_expect(duel.state.phase != "ended" and duel.state.rigs == [1 - rig, rig], "A practice rematch keeps the pick")
+		duel.remove_player(1)
+		_expect(duel.state.rigs == [1 - rig, rig], "The pick holds if the bot drops")
+		var online := Duel.new()
+		online.configure({})
+		online.add_player(0)
+		online.add_player(1)
+		online.choose_rig(0, rig)
+		_expect(online.state.rigs == [0, 1], "An online duel ignores a preference")
 
 
 func _test_movement() -> void:
@@ -49,7 +85,7 @@ func _test_movement() -> void:
 	for _i in range(60):
 		await _step(cmd)
 	var ground_speed := start.distance_to(player.global_position)
-	_expect(player.mode == Player.Mode.GROUND and absf(ground_speed - 5.5) < 0.02,
+	_expect(player.mode == Player.Mode.GROUND and absf(ground_speed - 6.6) < 0.02,
 		"Ground speed is %.2f m/s" % ground_speed)
 	await _respawn()
 	await _takeoff()
@@ -85,18 +121,19 @@ func _test_movement() -> void:
 	cmd.ascend = true
 	for _i in range(31):
 		await _step(cmd)
-	_expect(absf(Vector2(player.velocity.x, player.velocity.z).length() - 11.0) < 0.01
+	_expect(absf(Vector2(player.velocity.x, player.velocity.z).length() - 11.825) < 0.01
 		and absf(player.velocity.y - 9.0) < 0.01,
-		"Horizontal diagonals cap at 11 m/s while rising at 9 m/s")
+		"Horizontal diagonals cap at 11.83 m/s, half the strafe bonus, while rising at 9 m/s")
 	for _i in range(20):
 		await _step(_command())
 	_expect(player.velocity.y == 0.0 and player.velocity.length() > 0.0,
 		"Height settles before the horizontal cruise glide")
-	await _step(_command())
+	for _i in range(2):
+		await _step(_command())
 	start = player.global_position
 	await _step(_command())
 	_expect(player.velocity == Vector3.ZERO and player.global_position == start,
-		"Cruise stops in 0.35 s and hovers exactly still")
+		"A diagonal cruise stops in 0.38 s and hovers exactly still")
 
 	await _test_flight_contacts()
 	await _test_keys()
@@ -559,7 +596,7 @@ func _test_smooth_view() -> void:
 	var off := (_shot_origin - seen).slide(aim).length()
 	_expect(_shot_origin.distance_to(before + player.head.position) < 0.0001
 		and _last_shot_direction.is_equal_approx(aim)
-		and off <= Tuning.FLIGHT_SPEED * DELTA + 0.0001,
+		and off <= Tuning.FLIGHT_SPEED * (1.0 + Tuning.FLIGHT_STRAFE_BONUS) * DELTA + 0.0001,
 		"A shot leaves the tick-start eye along the aim, %.1f cm beside the drawn crosshair" % (off * 100.0))
 
 	# Nothing glides after a jump in place.
@@ -755,6 +792,95 @@ func _test_heavy_turns() -> void:
 		"Descend against a rise starts braking on the very tick")
 
 
+# Flying sideways to the view is up to 15% faster. The bonus ramps, and only level flight has it.
+func _test_strafe_bonus() -> void:
+	var full := Tuning.FLIGHT_SPEED * (1.0 + Tuning.FLIGHT_STRAFE_BONUS)
+	_expect(is_equal_approx(full, 12.65), "The strafe tops out at 12.65 m/s")
+	var half := Tuning.FLIGHT_SPEED * (1.0 + Tuning.FLIGHT_STRAFE_BONUS * 0.5)
+	# Turned views as well: sideways is the view's, not the world's.
+	for turn: float in [0.0, 1.1]:
+		for way: Array in [["right", Vector2.RIGHT, full], ["left", Vector2.LEFT, full], ["forward", Vector2.UP, Tuning.FLIGHT_SPEED],
+				["back", Vector2.DOWN, Tuning.FLIGHT_SPEED], ["ahead and right", Vector2(1, -1), half], ["back and left", Vector2(-1, 1), half]]:
+			await _fly_high()
+			var cmd := _command()
+			cmd.yaw = turn
+			cmd.move = way[1]
+			await _run(cmd, 60)
+			var level := Vector2(player.velocity.x, player.velocity.z).length()
+			_expect(player.mode == Player.Mode.FLY and absf(level - way[2]) < 0.01, "Flying %s, view turned %.1f: %.2f m/s" % [way[0], turn, level])
+
+	# In: from cruise ahead with the view swung a quarter, so the way stays and only the keys become a strafe.
+	await _fly_high()
+	var cmd := _command()
+	cmd.move = Vector2.UP
+	await _run(cmd, 60)
+	var ramp := roundi(Tuning.FLIGHT_STRAFE_RAMP / DELTA)
+	for strafing: bool in [true, false]:
+		cmd.yaw = PI * 0.5 if strafing else 0.0
+		cmd.move = Vector2.RIGHT if strafing else Vector2.UP
+		var goal := full if strafing else Tuning.FLIGHT_SPEED
+		var ticks := 0
+		var step := 0.0
+		while absf(player.velocity.length() - goal) > 0.001 and ticks < 90:
+			var before := player.velocity.length()
+			await _step(cmd)
+			step = maxf(step, absf(player.velocity.length() - before))
+			ticks += 1
+		_expect(absi(ticks - ramp) <= 1 and step < Tuning.FLIGHT_SPEED * Tuning.FLIGHT_STRAFE_BONUS / ramp + 0.001 and not player.jetpack.braking,
+			"The bonus %s over %.2f s, %.3f m/s a tick at most" % ["builds" if strafing else "fades", ticks * DELTA, step])
+
+	# Rise and descent keep their speeds during a strafe.
+	cmd = _command()
+	cmd.move = Vector2.RIGHT
+	cmd.ascend = true
+	await _run(cmd, 60)
+	var rise := player.velocity.y
+	cmd.ascend = false
+	cmd.descend = true
+	await _run(cmd, 40)
+	_expect(absf(rise - Tuning.FLIGHT_RISE_SPEED) < 0.01 and absf(player.velocity.y + Tuning.FLIGHT_DESCEND_SPEED) < 0.01,
+		"A strafe rises at %.2f and descends at %.2f m/s as ever" % [rise, -player.velocity.y])
+
+	# A strafe turned round brakes as heavily as any other reversal.
+	await _fly_high()
+	cmd = _command()
+	cmd.move = Vector2.RIGHT
+	await _run(cmd, 60)
+	cmd.move = Vector2.LEFT
+	var brakes := 0
+	var even := true
+	while brakes < 60:
+		var before := player.velocity.x
+		await _step(cmd)
+		if not player.jetpack._braking:
+			break
+		brakes += 1
+		even = even and absf(before - player.velocity.x - Tuning.FLIGHT_TURN_BRAKE * DELTA) < 0.001
+	var due := ceili((full - Tuning.FLIGHT_TURN_SPEED) / Tuning.FLIGHT_TURN_BRAKE / DELTA)
+	_expect(even and absi(brakes - due) <= 1, "Right to left sheds the speed at the same brake (%.2f s)" % (brakes * DELTA))
+
+	# On foot and in a jump nothing changes, and nothing is left over from the flight.
+	await _respawn()
+	cmd = _command()
+	cmd.move = Vector2.RIGHT
+	await _run(cmd, 60)
+	var walk := player.velocity.length()
+	cmd.jump_pressed = true
+	await _step(cmd)
+	cmd.jump_pressed = false
+	await _run(cmd, 5)
+	_expect(absf(walk - Tuning.GROUND_SPEED) < 0.01 and player.mode == Player.Mode.AIR
+		and absf(player.velocity.x - Tuning.GROUND_SPEED) < 0.01 and is_zero_approx(player.jetpack._strafe),
+		"No bonus on foot or in a jump (%.2f m/s)" % walk)
+
+
+func _fly_high() -> void:
+	await _respawn()
+	await _takeoff()
+	player.global_position = Vector3(0.0, 20.0, 0.0)
+	player.velocity = Vector3.ZERO
+
+
 # The held weapon scales every top speed (Tuning.WEAPONS "speed"): walking, air control and flight.
 func _test_weapon_speed() -> void:
 	for kind: int in [Tuning.Weapon.KNIFE, Tuning.Weapon.PISTOL, Tuning.Weapon.RIFLE, Tuning.Weapon.SNIPER]:
@@ -769,6 +895,16 @@ func _test_weapon_speed() -> void:
 		_expect(player.weapon == kind and player.mode == Player.Mode.GROUND
 			and absf(walked - Tuning.GROUND_SPEED * scale) < 0.02,
 			"Walking with the %s covers %.2f m in a second" % [label, walked])
+		cmd.crouch = true
+		cmd.move = Vector2.LEFT # back, clear of the overhang
+		await _step(cmd)
+		from = player.global_position
+		await _run(cmd, 30)
+		var crept := from.distance_to(player.global_position) * 2.0
+		_expect(player.crouched and absf(crept - 3.6 * scale) < 0.02, "Crouched with the %s it covers %.2f m in a second" % [label, crept])
+		cmd.crouch = false
+		cmd.move = Vector2.RIGHT
+		await _run(cmd, 2)
 		cmd.jump_pressed = true
 		await _step(cmd)
 		cmd.jump_pressed = false
@@ -857,7 +993,7 @@ func _test_ceiling() -> void:
 	cmd.move = Vector2.RIGHT
 	for _i in range(20):
 		await _step(cmd)
-	_expect(absf(player.velocity.x - Tuning.FLIGHT_SPEED) < 0.01 and player.global_position.y <= ceiling,
+	_expect(absf(player.velocity.x - Tuning.FLIGHT_SPEED * (1.0 + Tuning.FLIGHT_STRAFE_BONUS)) < 0.01 and player.global_position.y <= ceiling,
 		"Sideways flight at the ceiling is unaffected")
 	cmd.move = Vector2.ZERO
 	cmd.ascend = false

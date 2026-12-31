@@ -5,6 +5,8 @@ signal fullscreen_changed(enabled: bool)
 signal quality_changed
 ## The arena choice changed. A running practice restarts on the new one.
 signal map_changed
+## The rig choice changed. A running practice swaps at once.
+signal rig_changed
 
 const Tuning = preload("res://core/tuning.gd")
 const Maps = preload("res://arena/maps/maps.gd")
@@ -56,6 +58,13 @@ var map: String = Maps.DEFAULT: # environment for Practice and Host
 			map = value
 			map_changed.emit()
 var practice_opponent: int = 0 # 0 target, 1 easy bot, 2 hard bot
+var rig := 0: # Player.Rig for Practice; online the server deals the rigs
+	set(value):
+		if value != rig:
+			rig = value
+			rig_changed.emit()
+## Headless runs are tests, servers and bots: they keep the default play choices. A test may turn this on.
+var reads_play := DisplayServer.get_name() != "headless"
 var intro_matches := 0 # matches the rig banner has been shown in
 var server_url: String = "wss://vertical-fps-playtest.fly.dev"
 var fullscreen: bool
@@ -202,6 +211,7 @@ func save() -> void:
 	config.set_value("look", "ads_fov", ads_fov)
 	config.set_value("play", "primary", primary)
 	config.set_value("play", "armour", armour)
+	config.set_value("play", "rig", rig)
 	config.set_value("play", "map", map)
 	config.set_value("play", "practice_opponent", practice_opponent)
 	config.set_value("play", "intro_matches", intro_matches)
@@ -223,9 +233,9 @@ func load() -> void:
 	ads_sens_mult = float(config.get_value("look", "ads_sens_mult", ads_sens_mult))
 	fov = float(config.get_value("look", "fov", fov))
 	ads_fov = float(config.get_value("look", "ads_fov", ads_fov))
-	# Headless runs are tests, servers and bots: they keep the defaults whatever the player last chose.
-	if DisplayServer.get_name() != "headless":
+	if reads_play:
 		primary = clampi(int(config.get_value("play", "primary", primary)), 0, 1)
+		rig = clampi(int(config.get_value("play", "rig", rig)), 0, 1)
 		armour = "white" if str(config.get_value("play", "armour", armour)) == "white" else "black"
 		map = Maps.id(str(config.get_value("play", "map", map)))
 		practice_opponent = clampi(int(config.get_value("play", "practice_opponent", practice_opponent)), 0, 2)

@@ -17,6 +17,7 @@ var how_to_button: Button
 var how_to: HowToPlay
 var mouse_sens_slider: HBoxContainer
 var ads_sens_slider: HBoxContainer
+var rig_row: HBoxContainer
 var paused: bool = false
 
 
@@ -75,6 +76,8 @@ func _build() -> void:
 	ads_sens_slider = settings_box.get_node("AdsSensMultSlider")
 
 	MenuStyle.loadout(box, Vector2(64, 44))
+	# Changeable in practice only; the match scene locks it online.
+	rig_row = MenuStyle.choice(box, "Rig", MenuStyle.RIG, Vector2(64, 40))
 	# The opponent is read when practice starts, and this menu only exists inside a match: the row shows
 	# the choice in force and cannot change it. The main menu chooses it.
 	MenuStyle.lock(MenuStyle.choice(box, "Opponent", MenuStyle.OPPONENT, Vector2(64, 40)))

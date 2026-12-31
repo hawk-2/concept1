@@ -56,3 +56,28 @@ Eight runs each (both maps, skill 0.5 and 0.8, seeds 0 and 1, 40 rounds); route 
 Head to head, skill 0.8 beats 0.5 in 85-94% of decided rounds as jetpack and 77-90% as climber (seed 0, 40 rounds each).
 
 Not done: hanging under bridge decks. Rounds are slower because both bots hide more.
+
+## The jetpack bot flies
+
+40 rounds per map and skill (after: seeds 21 and 22, 20 rounds each; before: seed 0). Hard is skill 0.8. Shares are of the jetpack's time alive.
+
+| Measure | Hard, before | Hard, after | 0.5, before | 0.5, after |
+| --- | ---: | ---: | ---: | ---: |
+| Jetpack-climber-draw, concrete | 24-16-0 | 18-21-1 | 16-23-1 | 24-15-1 |
+| Jetpack-climber-draw, neon | 19-20-1 | 15-25-0 | 18-20-2 | 15-24-1 |
+| Flying, concrete / neon | 27% / 33% | 45% / 48% | 25% / 30% | 36% / 36% |
+| On a roof standing still | 22% / 22% | 8% / 8% | 24% / 25% | 12% / 12% |
+| On a roof moving | 37% / 32% | 38% / 36% | 37% / 34% | 43% / 45% |
+| Standing still in the climber's clear line | 2.9% / 2.4% | 0.6% / 0.8% | 4.4% / 3.8% | 1.0% / 1.5% |
+| Tanks burnt a minute | 4.1 / 5.0 | 6.9 / 7.3 | 3.8 / 4.5 | 5.5 / 5.5 |
+| Shots flying / standing still / all, both maps | 654 / 292 / 1751 | 1058 / 44 / 1639 | 761 / 544 / 2442 | 1685 / 125 / 2658 |
+| Over 6 m away 2 s after a hit, both maps | 51 of 68 | 50 of 61 | 46 of 98 | 94 of 119 |
+| Longest stand still, jetpack / climber | 2.1 s / 2.0 s | 2.2 s / 1.8 s | 2.2 s / 1.9 s | 2.1 s / 1.9 s |
+
+The tank never ran dry in the air. Three falls in the 160 rounds after ended on the street with too little fuel to restart. The two 20-round halves of one sample differed by up to 28 points, so splits of this size are rough. The bots cost about 56 µs a tick, from 50 before, four runs at once both times.
+
+One 20-round run each: Hard jetpack against Easy (0.3) climber on neon 18-2 (an earlier build of this change); Easy jetpack against Hard climber on concrete 2-17-1; rigs traded every round, Hard, neon 11-9; Hard with 15% more speed sideways, tried in a scratch copy, 10-10 on concrete and 11-9 on neon.
+
+The bot fires at the claw (38 bursts, 35 claw hits in the 160 rounds) but never broke one: a break takes eight rifle hits inside one short pull.
+
+`--duel-swap` trades rigs each round, `--duel-reels` keeps the climber on its long claw, `--duel-log` adds time, shots, hits and deaths by phase.

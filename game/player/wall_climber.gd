@@ -50,7 +50,7 @@ const LEAD_ONTO := 0.5
 # Held keys keep their way through a corner until they change or the view turns further than this.
 const CARRY_VIEW := 0.9 # cosine
 # The swing round the lip of a deck: its time, and where the middle of the body ends above the underside.
-const SWING_TIME := 0.288
+const SWING_TIME := 0.32
 const SWING_RISE := 0.3
 # A reel that something stops looks for a way round: how far to the side, and how many times.
 const ROUND_STEPS: Array[float] = [0.4, 0.8, 1.4, 2.2, 3.2, 4.5]
@@ -445,6 +445,7 @@ func _climb(player, input: Vector2, delta: float) -> bool:
 		_step_edge(player, input, delta)
 		return true
 	if input.is_zero_approx() and _pace > 0.0:
+		_carry_way = Vector3.ZERO # let go: the next press means what it says
 		_run_out(player, delta)
 		return true
 	_load(input)

@@ -21,6 +21,7 @@ var _tap_remaining: float # since the last press of descend
 var _was_descending: bool
 var _idle: float # seconds since the engine was off
 var _braking: bool # level motion is shedding its speed before thrusting a new way
+var _strafe: float # share of the strafe bonus the engine has built up, 0 to 1
 var _braking_rise: bool # the same for the vertical motion
 var refused: int # presses that could not start the engine in the air for lack of fuel; move_audio.gd coughs on each
 var braking: bool: # level or vertical motion is shedding its speed before thrusting a new way
@@ -38,11 +39,13 @@ func reset() -> void:
 	_idle = 0.0
 	_braking = false
 	_braking_rise = false
+	_strafe = 0.0
 
 
 func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 	_tap_remaining = maxf(0.0, _tap_remaining - delta)
 	if not flying:
+		_strafe = 0.0
 		_braking = false
 		_braking_rise = false
 	# Space on the ground jumps. In the air a press starts the engine, and so does
@@ -74,6 +77,7 @@ func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 	var velocity: Vector3 = player.velocity
 	# The held weapon scales the top speeds; the accelerations stay.
 	var scale: float = player.speed_scale()
+	_strafe = move_toward(_strafe, _sideways(cmd.move), delta / Tuning.FLIGHT_STRAFE_RAMP)
 	var horizontal := _level(Vector3(velocity.x, 0.0, velocity.z), player.get_horizontal_move(cmd.move), scale, delta)
 	var lift := float(cmd.ascend) - float(cmd.descend)
 	var vertical := _rise(velocity.y, lift, player, scale, delta)
@@ -94,6 +98,11 @@ func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 	return true
 
 
+# How much of the keys leads sideways: 1 for a pure strafe, a half on the diagonal, 0 straight ahead or back.
+func _sideways(move: Vector2) -> float:
+	return 0.0 if move.is_zero_approx() else move.x * move.x / move.length_squared()
+
+
 # Level flight. No wish glides. A wish off the motion by more than the angle brakes until the speed is
 # under FLIGHT_TURN_SPEED; the brake holds that long even if the wish moves back inside the angle.
 func _level(velocity: Vector3, direction: Vector3, scale: float, delta: float) -> Vector3:
@@ -107,7 +116,7 @@ func _level(velocity: Vector3, direction: Vector3, scale: float, delta: float) -
 	if speed > Tuning.FLIGHT_TURN_SPEED and velocity.angle_to(direction) > Tuning.FLIGHT_TURN_ANGLE:
 		_braking = true
 		return velocity.move_toward(Vector3.ZERO, Tuning.FLIGHT_TURN_BRAKE * delta)
-	var target := direction * Tuning.FLIGHT_SPEED * scale
+	var target := direction * Tuning.FLIGHT_SPEED * (1.0 + Tuning.FLIGHT_STRAFE_BONUS * _strafe) * scale
 	var acceleration := Tuning.FLIGHT_ACCELERATION
 	if velocity.dot(target) > target.length_squared():
 		# Thrown faster than cruise.

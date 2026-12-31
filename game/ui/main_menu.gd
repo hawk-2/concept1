@@ -138,6 +138,8 @@ func _build() -> void:
 	buttons_box.add_theme_constant_override("separation", 8)
 	play_box.add_child(buttons_box)
 	MenuStyle.loadout(buttons_box, Vector2(64, 44))
+	MenuStyle.choice(buttons_box, "Rig", MenuStyle.RIG, Vector2(64, 40))
+	_label(buttons_box, "RigHint", "Rig is for Practice. Online the server deals it.", 12, COL_DIM).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	play_button = _button(buttons_box, "PlayButton", "Play", func() -> void: play_pressed.emit())
 	play_button.custom_minimum_size = Vector2(0, 72)
 	play_button.add_theme_font_size_override("font_size", 28)

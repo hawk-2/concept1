@@ -31,6 +31,9 @@ func _init() -> void:
 func follow(phase: String, rig: int) -> void:
 	var playing := phase == "playing"
 	if playing == _playing:
+		# A rig changed while the banner is up.
+		if visible:
+			text = words(rig)
 		return
 	_playing = playing
 	if not playing:

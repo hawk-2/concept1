@@ -40,7 +40,7 @@ func _ready() -> void:
 	box.name = "Box"
 	box.add_theme_constant_override("separation", 10)
 	panel.add_child(box)
-	_line(box, "Title", "HOW TO PLAY  -  1 v 1 duel. Rigs swap between matches.", 24)
+	_line(box, "Title", "HOW TO PLAY  -  1 v 1 duel. Online, rigs swap between matches.", 24)
 
 	var grid := GridContainer.new()
 	grid.name = "Table"
@@ -77,7 +77,22 @@ func _line(parent: Node, node_name: String, text: String, font_size: int) -> voi
 	MenuStyle.label(parent, node_name, text, font_size).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 
+# The column of the chosen rig is lit and named; the other is dimmed.
+func _mark_rig() -> void:
+	var cells := get_node("Centre/Panel/Box/Table").get_children()
+	for i: int in cells.size():
+		var rig := i % 3 - 1
+		if rig < 0:
+			continue
+		var cell := cells[i] as Label
+		var mine: bool = rig == Settings.rig
+		cell.modulate.a = 1.0 if mine else 0.45
+		if i < 3:
+			cell.text = ["Jetpack", "Climber"][rig] + ("  (your rig)" if mine else "")
+
+
 func open() -> void:
+	_mark_rig()
 	visible = true
 	if is_visible_in_tree():
 		close_button.grab_focus()

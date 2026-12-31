@@ -8,12 +8,13 @@ const HIT_RADIUS := 0.55
 const HIT_PADDING := 0.1 # extra height above the head and below the feet
 const STAND_EYE := 1.6
 const CROUCH_EYE := 0.8
-const GROUND_SPEED := 5.5
-const GROUND_CROUCH_SPEED := 3.0
+# The jetpack on foot, and steering in the air with its engine off.
+const GROUND_SPEED := 6.6
+const GROUND_CROUCH_SPEED := 3.6
 # The climber on foot where its claws cannot hold, in the air, and crouched. On any floor they can hold it
 # goes at CLIMB_SPEED, in pulls, exactly as on a wall.
-const CLIMBER_FOOT_SPEED := 8.59375
-const CLIMBER_CROUCH_SPEED := 4.6875
+const CLIMBER_FOOT_SPEED := 7.734375
+const CLIMBER_CROUCH_SPEED := 4.21875
 # Gravity rises with the square of the speed-up, so jumps keep their height.
 const JUMP_SPEED := 7.5
 const GRAVITY := 31.5
@@ -21,6 +22,10 @@ const PITCH_LIMIT := deg_to_rad(89.0)
 
 const DOUBLE_TAP_WINDOW := 0.32
 const FLIGHT_SPEED := 11.0
+# Flying sideways to the view raises the level top speed by up to this share: all of it for a pure strafe, half
+# on a diagonal, none straight ahead or back. It builds and fades over the ramp. Vertical speed is untouched.
+const FLIGHT_STRAFE_BONUS := 0.15
+const FLIGHT_STRAFE_RAMP := 0.3 # seconds from none to all of it
 const FLIGHT_RISE_SPEED := 9.0
 const FLIGHT_DESCEND_SPEED := 11.0
 const BOOST_SPEED := 19.5
@@ -54,7 +59,7 @@ const FLIGHT_CEILING_DEFAULT := 1000.0 # no height limit: the arena's own ceilin
 const FLIGHT_CEILING_FADE := 2.0
 
 const CLIMBABLE_LAYER := 1
-const CLIMB_SPEED := 15.625 # the average; the body moves in pulls, see CLIMB_PULL
+const CLIMB_SPEED := 14.0625 # the average; the body moves in pulls, see CLIMB_PULL
 const WALL_GRAB_REACH := 1.2
 const WALL_MAX_NORMAL_Y := 0.26
 # Wall to body centre. The arms hold the body off the wall: a gap of 0.40 m.
@@ -80,7 +85,7 @@ const TRANSFER_BITE_TIME := 0.06
 const TRANSFER_PULL_ACCELERATION := 160.0 # up to TRANSFER_SPEED
 const TRANSFER_SETTLE_TIME := 0.10
 const TRANSFER_SNAP_BACK_TIME := 0.10 # the arms come back when nothing can be reached
-const CLIMB_PULL_PERIOD := 0.192 # seconds between claw plants at full climbing input: 3 m a pull
+const CLIMB_PULL_PERIOD := 0.64 / 3.0 # seconds between claw plants at full climbing input: 3 m a pull
 const CLIMB_PULL_PEAK := 1.7 # speed right after a plant, as a share of CLIMB_SPEED
 const CLIMB_PULL_LOW := 0.4 # speed just before the next plant
 # The machine's weight: a pull from rest starts at this share of its speed and is at full strength after the
@@ -114,8 +119,8 @@ const CLAW_LOCK := 1.5 # no reach of either kind after a break
 const CLAW_BROKEN_TIME := 0.4 # the broken claw is seen coming home this long
 const WALL_LAUNCH_SPEED := 15.0
 const WALL_LAUNCH_DURATION := 0.23
-const WALL_DASH_SPEED := 22.5 # well above climbing, also with a knife in hand; 8.1 m in all
-const WALL_DASH_DURATION := 0.36
+const WALL_DASH_SPEED := 20.25 # well above climbing, also with a knife in hand; 8.1 m in all
+const WALL_DASH_DURATION := 0.4
 const WALL_DASH_OUTWARD_SPEED := 3.0
 const DASH_RECHARGE := 0.8 # from the start of a wall or underside dash to the next; the arms have none
 const WALL_DEPARTURE_GUARD := 0.30

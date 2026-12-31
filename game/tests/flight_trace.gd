@@ -161,7 +161,8 @@ func _test_speeds() -> void:
 		var check := ""
 		match index:
 			1:
-				check = _judge(speed.x <= alone.x + 0.01, "no faster than W (%.3f m/s)" % alone.x)
+				var most := alone.x * (1.0 + Tuning.FLIGHT_STRAFE_BONUS * 0.5)
+				check = _judge(absf(speed.x - most) <= 0.01, "W plus half the strafe bonus (%.3f m/s)" % most)
 			2, 3:
 				var kept: float = speed.y / alone.y if alone.y > 0.0 else 0.0
 				check = _judge(kept >= 0.97, "keeps %.1f%% of the W forward speed" % (kept * 100.0))

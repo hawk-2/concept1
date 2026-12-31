@@ -143,6 +143,7 @@ func _on_joined(slot: int) -> void:
 		return
 	_match = match_node
 	_match.call("configure", slot, not _bot_url.is_empty(), _bot_practice)
+	_match.set("practising", _practicing and _bot_url.is_empty())
 	if _fight_skill >= 0.0:
 		_match.call("set_fight_bot", _fight_skill)
 	elif _practicing and Settings.practice_opponent > 0 and _bot_url.is_empty():

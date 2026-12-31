@@ -53,6 +53,8 @@ var state: Dictionary = {
 }
 var lives: Array[Life] = [Life.new(), Life.new(), Life.new()]
 var primaries: Array[int] = [-1, -1] # -1: an older client, which equips its own
+var _private: bool # a loopback server: its host, slot 0, may pick a rig
+var _picked: int = -1 # the host's pick; it holds through rematches
 var _serial: int = 0
 var _now: float = 0.0
 var _countdown: float = 3.0
@@ -67,6 +69,7 @@ var _next_update: float = 0.0
 func configure(args: Dictionary) -> void:
 	state.practice = args.has("practice")
 	state.map = Maps.id(args.get("map", DEFAULT_MAP))
+	_private = args.get("bind", "") == "127.0.0.1"
 	_countdown = _duration(args, "countdown", 3.0)
 	_match_time = _duration(args, "match-time", 0.0)
 	_respawn = _duration(args, "respawn", 3.0)
@@ -105,7 +108,7 @@ func remove_player(slot: int) -> void:
 	state.sudden_death = false
 	state.winner = -1
 	state.scores = [0, 0]
-	state.rigs = [0, 1]
+	state.rigs = [0, 1] if _picked < 0 else [_picked, 1 - _picked]
 	state.health = [MAX_HEALTH, MAX_HEALTH]
 	state.rematch_votes = [false, false]
 	lives = [Life.new(), Life.new(), Life.new()]
@@ -119,7 +122,7 @@ func remove_player(slot: int) -> void:
 
 func _start(swap_rigs: bool) -> void:
 	state.match_id += 1
-	if swap_rigs:
+	if swap_rigs and _picked < 0:
 		state.rigs = [state.rigs[1], state.rigs[0]]
 	state.scores = [0, 0]
 	state.health = [MAX_HEALTH, MAX_HEALTH]
@@ -339,6 +342,15 @@ func choose_rig(slot: int, rig: int) -> void:
 		state.rigs[slot] = rig
 		_publish()
 		_spawn(slot)
+	elif _private and slot == 0 and rig in [0, 1]:
+		# A practice duel: the bot takes the other rig, and both start again.
+		_picked = rig
+		state.rigs = [rig, 1 - rig]
+		_round_at = INF
+		_publish()
+		for other in range(2):
+			if state.present[other]:
+				_spawn(other)
 
 
 func _finish(winner: int) -> void:

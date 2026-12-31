@@ -13,6 +13,7 @@ const PracticeTarget = preload("res://game/practice_target.gd")
 const PlaytestBot = preload("res://game/playtest_bot.gd")
 const FightBot = preload("res://film/fight_bot.gd")
 const BoostWind = preload("res://ui/boost_wind.gd")
+const MenuStyle = preload("res://ui/menu_style.gd")
 const Tuning = preload("res://core/tuning.gd")
 const ShotEffects = preload("res://combat/shot_effects.gd")
 const GunAudio = preload("res://audio/gun_audio.gd")
@@ -25,6 +26,8 @@ const WarmUp = preload("res://game/warm_up.gd")
 const Duel = preload("res://match/duel.gd")
 const BODY_MIDDLE := 1.1 # metres above the feet, where damage numbers hang
 
+var practising: bool # Practice from the menu: this player picks the rig
+var _rig_asked: bool
 var _slot: int
 var _use_bot: bool
 var _bot_practice: bool
@@ -128,6 +131,7 @@ func _ready() -> void:
 	Net.eliminated.connect(_on_elimination)
 	Net.ammo_synced.connect(_on_ammo)
 	Net.left.connect(_on_leave)
+	Settings.rig_changed.connect(_on_rig_changed)
 	if _use_bot and _fight == null:
 		_bot = PlaytestBot.new()
 		_bot.configure(_slot, _bot_practice, get_tree())
@@ -193,14 +197,29 @@ func _update_wind(delta: float) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if _target == null or _pause.is_paused() or not event is InputEventKey:
+	if not _picks_rig() or _pause.is_paused() or not event is InputEventKey:
 		return
 	if not event.pressed or event.echo:
 		return
 	var key: Key = event.physical_keycode if event.physical_keycode != KEY_NONE else event.keycode
 	if key in [KEY_F1, KEY_F2]:
-		Net.request_rig(Player.Rig.JETPACK if key == KEY_F1 else Player.Rig.CLIMBER)
+		var rig := Player.Rig.JETPACK if key == KEY_F1 else Player.Rig.CLIMBER
+		if rig == Settings.rig:
+			Net.request_rig(rig)
+		else:
+			Settings.rig = rig
+			if not _use_bot:
+				Settings.save()
 		get_viewport().set_input_as_handled()
+
+
+func _picks_rig() -> bool:
+	return practising or _target != null
+
+
+func _on_rig_changed() -> void:
+	if _picks_rig():
+		Net.request_rig(Settings.rig)
 
 
 func _on_match_state(state: Dictionary) -> void:
@@ -228,6 +247,7 @@ func _on_match_state(state: Dictionary) -> void:
 		add_child(_target)
 		_target.global_transform = _arena.get_target_transform()
 		_hud.show_banner("1 Jetpack   2 Climber", 3.0)
+	MenuStyle.lock(_pause.rig_row, not _picks_rig())
 	if previous != _phase:
 		if _phase == "countdown":
 			_pause.set_paused(false)
@@ -272,6 +292,10 @@ func _on_spawn(slot: int, xform: Transform3D, rig: int, life_id: int) -> void:
 			_fight.reset(rig)
 		if not _warmed:
 			_warm_up()
+		# The local server deals by slot: practice asks for the chosen rig, and the bot gets the other.
+		if practising and (not _rig_asked or rig != Settings.rig):
+			_rig_asked = true
+			Net.request_rig(Settings.rig)
 
 
 # Once per match, in the spawn frame and before control, so nothing compiles in the middle of a fight.

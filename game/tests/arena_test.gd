@@ -733,7 +733,7 @@ func _test_ramps() -> void:
 			var walker := _make_body(foot + Vector3(-turn * 1.0, 0.05, 0.0))
 			walker.floor_snap_length = 0.3
 			for i in 240:
-				walker.velocity = Vector3(turn * 5.5, -4.0, 0.0)
+				walker.velocity = Vector3(turn * Tuning.GROUND_SPEED, -4.0, 0.0)
 				walker.move_and_slide()
 				await get_tree().physics_frame
 				if (walker.position.x - foot.x) * turn > ramp[3] + 1.0:

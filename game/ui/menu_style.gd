@@ -32,6 +32,7 @@ const CONTROL_ROWS := [
 const PRIMARY := ["primary", [[0, "Rifle", &"rifle"], [1, "Sniper", &"sniper"]]]
 const MAP := ["map", [[Maps.IDS[0], "Concrete", &"concrete"], [Maps.IDS[1], "Neon", &"grid"]]]
 const ARMOUR := ["armour", [["black", "Black", &""], ["white", "White", &""]]]
+const RIG := ["rig", [[0, "Jetpack", &"jetpack"], [1, "Climber", &"climber"]]]
 const OPPONENT := ["practice_opponent", [[0, "Target", &"target"], [1, "Easy bot", &"bot_easy"], [2, "Hard bot", &"bot_hard"]]]
 
 static var _theme: Theme

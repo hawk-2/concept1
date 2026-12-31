@@ -300,6 +300,7 @@ func _test_main_menu() -> void:
 	film.pressed.emit()
 	check(films[0] == 1, "Film emits film_pressed")
 	_test_choices(menu, box + "Buttons/")
+	_test_rig_row(menu, box + "Buttons/")
 
 	# Sensitivity sliders read and write Settings.
 	var mouse: HSlider = _find(menu, "Columns/MenuColumn/SettingsPanel/Box/MouseSensSlider/Slider")
@@ -327,6 +328,30 @@ func _test_main_menu() -> void:
 
 	menu.free()
 	await get_tree().process_frame
+
+
+## The rig row: default, hint, and the saved choice read again as after a restart.
+func _test_rig_row(menu: Node, path: String) -> void:
+	check(Settings.rig == JETPACK, "the rig is Jetpack by default")
+	_on_screen(menu.get_node(path + "RigHint"), "rig hint")
+	check(_text(menu, path + "RigHint").contains("Practice"), "the hint says the rig is for Practice")
+	var reads: bool = Settings.reads_play
+	for rig: int in [CLIMBER, JETPACK]:
+		var button: Button = menu.get_node(path + "Rig/" + ("Climber" if rig == CLIMBER else "Jetpack"))
+		button.pressed.emit()
+		Settings.rig = 1 - rig
+		Settings.reads_play = true
+		Settings.load()
+		Settings.reads_play = reads
+		check(Settings.rig == rig, "rig %d survives a restart" % rig)
+	for rig: int in [CLIMBER, JETPACK]:
+		Settings.rig = rig
+		menu.how_to.open()
+		var cells: Array = menu.how_to.get_node("Centre/Panel/Box/Table").get_children()
+		check((cells[1 + rig] as Label).text.contains("your rig") and not (cells[2 - rig] as Label).text.contains("your rig")
+			and (cells[4 + rig] as Label).modulate.a > (cells[5 - rig] as Label).modulate.a, "how to play marks rig %d" % rig)
+		menu.how_to.visible = false
+	Settings.save()
 
 
 func _test_pause_menu() -> void:
@@ -363,7 +388,11 @@ func _test_pause_menu() -> void:
 	check(hard.button_pressed and hard.disabled and hard.is_visible_in_tree(),
 		"the opponent the main menu chose still shows on the locked row")
 	var next := (pause.get_node("Columns/Panel/Box/Loadout/Armour/White") as Button).find_next_valid_focus()
-	check(next == pause.get_node("Columns/Panel/Box/FilmButton"), "keyboard focus passes over the locked opponent row")
+	check(next == pause.get_node("Columns/Panel/Box/Rig/Jetpack") or next == pause.get_node("Columns/Panel/Box/Rig/Climber")
+		or next == pause.get_node("Columns/Panel/Box/FilmButton"), "keyboard focus passes over the locked opponent row")
+	MenuStyle.lock(pause.rig_row)
+	_test_locked_choice(pause, "Columns/Panel/Box/Rig", "rig", Settings.rig)
+	MenuStyle.lock(pause.rig_row, false)
 	Settings.practice_opponent = kept_opponent
 	pause.set_paused(false)
 	pause.set_paused(true)
@@ -459,6 +488,8 @@ func _test_intro() -> void:
 			check(banner.text.contains("JETPACK") and banner.text.contains("Space: Rise") and banner.text.contains("Shift: Descend"), "jetpack intro names rig and keys")
 			_on_screen(banner, "intro banner")
 			check(banner.get_global_rect().end.y < get_viewport().get_visible_rect().size.y * 0.4, "intro banner stays above the crosshair")
+			hud.set_match_state(match_state("playing", 0, [0, 0], 240.0, {"rigs": [CLIMBER, JETPACK]}), 0)
+			check(banner.text.contains("CLIMBER"), "intro banner follows a rig changed while it shows")
 			banner._process(5.5)
 			check(banner.visible and banner.modulate.a < 1.0, "intro banner fades")
 			banner._process(1.0)
@@ -530,6 +561,7 @@ func _test_choices(menu: Node, path: String, locked: Array = []) -> void:
 		"Loadout/Primary/": ["primary", {"Sniper": 1, "Rifle": 0}],
 		"Loadout/Map/": ["map", {"Neon": "neon", "Concrete": "concrete"}],
 		"Loadout/Armour/": ["armour", {"White": "white", "Black": "black"}],
+		"Rig/": ["rig", {"Climber": 1, "Jetpack": 0}],
 		"Opponent/": ["practice_opponent", {"Easy bot": 1, "Hard bot": 2, "Target": 0}],
 	}
 	for row: String in rows:

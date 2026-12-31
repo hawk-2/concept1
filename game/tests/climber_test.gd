@@ -656,7 +656,7 @@ func _test_dash_directions() -> void:
 		and is_zero_approx(_player.transfer_ready) and _player.global_position.z < start.z - 0.28,
 		"Space with A and W dashes left and takes priority over the highlighted transfer")
 	_expect(is_equal_approx(_player.velocity.length(), Tuning.WALL_DASH_SPEED) and is_zero_approx(_player.velocity.y)
-		and is_zero_approx(_player.velocity.x), "Left dash starts horizontal at 22.5 m/s, along the wall only")
+		and is_zero_approx(_player.velocity.x), "Left dash starts horizontal at 20.25 m/s, along the wall only")
 	cmd.jump_pressed = false
 	for _i in range(8):
 		await _step(cmd)
@@ -674,10 +674,10 @@ func _test_dash_directions() -> void:
 		"Space with D and S dashes right, flattening the inward component and pitch")
 	cmd.jump_pressed = false
 	cmd.move = Vector2.ZERO
-	for _i in range(21):
+	for _i in range(roundi(Tuning.WALL_DASH_DURATION / DELTA) - 1):
 		await _step(cmd)
 	_expect(_player.mode == Player.Mode.AIR and is_equal_approx(_player.global_position.y, start.y)
-		and _player.global_position.z > start.z + 7.9, "The horizontal dash ends in open air after 0.36 s")
+		and _player.global_position.z > start.z + 7.9, "The horizontal dash ends in open air after 0.40 s")
 	await _step(cmd)
 	var fell := _player.mode == Player.Mode.AIR and _player.velocity.y < 0.0
 	for _i in range(40):
@@ -1418,7 +1418,7 @@ func _test_undersides() -> void:
 	# The keys pressed anew mean what they mean on a wall: W climbs, into the underside and out along it.
 	await _rest(Vector3.LEFT)
 	var at := _player.global_position
-	await _hold(west, 22)
+	await _hold(west, 25)
 	_expect(_hanging() and _normal_changes == 1 and _step_most < PULL_STEP and _player.global_position.x > at.x + 0.5
 		and absf(_player.global_position.y - hang) < 0.01,
 		"Pier to under: the climb carries on out along the deck, no jump (%.2f m in a tick)" % _step_most)
@@ -1544,7 +1544,7 @@ func _test_under_dash() -> void:
 	await get_tree().physics_frame
 	await _aim_grab(Vector3(3, 0.04, 22), Vector3(3, 9, 22))
 	var start := _player.global_position
-	await _under_dash(Vector3.RIGHT, Vector2.UP, 22)
+	await _under_dash(Vector3.RIGHT, Vector2.UP, 24)
 	var length := _player.global_position.x - start.x
 	_expect(_hanging() and length > 7.5 and length < 9.5, "A dash re-grabs the underside at its end (%.2f m)" % length)
 	await _hold(_keys(Vector3.RIGHT, Vector2.ZERO), 8) # settled on the deck, still recharging
@@ -1856,12 +1856,14 @@ func _test_floor_climb() -> void:
 	await _pace(cmd, 12) # up to speed
 	var plants := _player.pull_count
 	var pace := await _pace(cmd, pulls)
-	_expect(absf(pace - 15.625) < 0.8 and _player.mode == Player.Mode.GROUND and _player.wall_climber.floor_climbing
+	_expect(absf(pace - 14.0625) < 0.8 and _player.mode == Player.Mode.GROUND and _player.wall_climber.floor_climbing
 		and _player.pull_count - plants >= 4, "Open ground is crossed at climbing speed, in pulls (%.2f m/s)" % pace)
 	cmd.fire = true
 	var before := _shots
 	await _step(cmd)
 	_expect(_shots == before + 1, "The weapon fires during the floor climb")
+	cmd.fire = false
+	await _pace(cmd, 4) # let go in the strong part of a pull; at its end there is little to run out with
 	cmd = _look(Vector3.LEFT)
 	var at := _player.global_position
 	await _step(cmd)
@@ -1885,14 +1887,14 @@ func _test_floor_climb() -> void:
 	await _place(Vector3(-7, 3.04, -3), 10)
 	await _pace(_keys(Vector3(1, 0, 1), Vector2.UP), 6)
 	pace = await _pace(_keys(Vector3(1, 0, 1), Vector2.UP), pulls / 4)
-	_expect(absf(pace - 15.625) < 1.2 and absf(_player.global_position.y - 3.0) < 0.05, "A roof is crossed just as fast (%.2f m/s)" % pace)
+	_expect(absf(pace - 14.0625) < 1.2 and absf(_player.global_position.y - 3.0) < 0.05, "A roof is crossed just as fast (%.2f m/s)" % pace)
 
 	await _place(Vector3(20, 0.04, 20), 10)
 	cmd = _keys(Vector3.LEFT, Vector2.UP)
 	cmd.crouch = true
 	await _step(cmd)
 	pace = await _pace(cmd, 30)
-	_expect(absf(pace - 4.69) < 0.1, "Crouched it creeps at 4.69 m/s (%.2f)" % pace)
+	_expect(absf(pace - 4.219) < 0.1, "Crouched it creeps at 4.22 m/s (%.2f)" % pace)
 
 	# A jump keeps the climbing speed and still comes down.
 	await _place(Vector3(24, 0.04, 20), 10)
@@ -1910,7 +1912,7 @@ func _test_floor_climb() -> void:
 	var smooth := _box("Smooth floor", Vector3(-25, 0.05, 25), Vector3(8, 0.1, 8), 2)
 	await _place(Vector3(-22, 0.14, 25), 10)
 	pace = await _pace(_keys(Vector3.LEFT, Vector2.UP), 40)
-	_expect(absf(pace - 8.594) < 0.1, "A floor the claws cannot hold is walked at 8.59 m/s (%.2f)" % pace)
+	_expect(absf(pace - 7.734) < 0.1, "A floor the claws cannot hold is walked at 7.73 m/s (%.2f)" % pace)
 	smooth.free()
 
 	# Down a steep ramp at full speed without leaving it.

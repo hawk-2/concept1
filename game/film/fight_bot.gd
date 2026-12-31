@@ -31,8 +31,17 @@ const HEAR_RANGE := 30.0
 # The climber's ambush.
 const POST_TRIES := 48 # roofs weighed when picking the next one
 const SCAN_PER_TICK := 4 # wall candidates looked at each tick, two rays each
-const LAND_RESERVE := Tuning.FLIGHT_START_FUEL + 0.10
-const TAKEOFF_FUEL := 0.87
+# The jetpack's ways to fight a round: the range and height of its runs, seconds a burn, looks from one
+# roof, seconds it stays there, and how much it likes their back.
+const JET_PLANS := [
+	{"name": "raid", "range": 12.0, "height": 5.0, "burn": 2.4, "peeks": 1, "stay": 0.6, "behind": 2.0},
+	{"name": "flank", "range": 14.0, "height": 3.5, "burn": 2.0, "peeks": 1, "stay": 0.9, "behind": 7.0},
+	{"name": "stalk", "range": 19.0, "height": 5.0, "burn": 1.4, "peeks": 2, "stay": 1.6, "behind": 3.0},
+	{"name": "swoop", "range": 9.0, "height": 7.5, "burn": 2.6, "peeks": 1, "stay": 0.6, "behind": 2.0},
+]
+const DROP_DRIFT := 6.0 # level speed a falling body keeps, about
+const LANDING_HIDDEN := 6.0 # what being out of sight is worth in a landing place
+const CLAW_WORTH := 6.0 # metres of reel left for a claw to be worth breaking
 const AIM_SAMPLE := 0.09
 const TRAVEL_PHASES := ["route", "takeoff", "cruise"]
 # The climber's long claw: only for a way worth it, and not again at once.
@@ -117,6 +126,8 @@ var _strikes_hp := 150
 var _tricks := 0
 var _wait_for := 4.0
 var _still_since := 0.0
+var _rooted := Vector3.ZERO # the climber's place, whatever it is doing there
+var _rooted_since := 0.0
 var _breaks := 0
 var _query := PhysicsRayQueryParameters3D.new()
 var _scan := -1
@@ -131,6 +142,33 @@ var _peek := false
 var _peek_until := 0.0
 var _peek_at := Vector3.ZERO
 var _hide_at := Vector3.ZERO
+var _hide_other := Vector3.ZERO # the other end of the cover
+var _bare := false # nothing on this roof hides it
+var _fled := false # shot at on this roof
+var _survey_at := 0.0
+var _rest_until := 0.0
+var _bursts_here := 0
+var _peeks_left := 1
+var _plan := 0 # into JET_PLANS
+var _last_plan := -1
+var _lost_plan := -1
+var _range_bias := 0.0 # nearer or farther than the plan, by what killed it
+var _died_flying := -1 # 1 in the air, 0 on foot, -1 not yet
+var _was_flying := false
+var _raid_hp := 150
+var _my_slot := -1
+var _foe_health := 150 # by its own hits
+var _raid_time := 2.0
+var _raid_after := 0.0
+var _weave_at := 0.0
+var _bob := 0.0
+var _lean := 0.0
+var _refuge := Vector3.ZERO # where a run would land now
+var _refuge_at := 0.0
+var _foe_facing := Vector3.ZERO # level, when last seen
+var _claw_roll := -1.0
+var _claw_picked := false # it stays with the claw for the rest of the reach
+var _claw_width := Tuning.CLAW_HEAD_RADIUS
 var _recent_posts := PackedVector3Array()
 var _strike_time := 2.0
 var _opening_index := -1
@@ -144,8 +182,11 @@ var _rig := 0
 var _reel_after := 0.0 # when the long claw is next thought of
 var _reel_scan := 0
 var _claw_seen := 0.0 # how long the foe's claw has been in view
+var reel_often := false # the benchmark's climber reels whenever it can
 var long_reaches := 0 # for the duel report
 var claw_bursts := 0
+var claw_view := 0.0 # seconds a pulling claw was in view, and was the one to shoot
+var claw_worth := 0.0
 
 # What the current phase asks for.
 var _look := Vector3.ZERO # a direction that overrides aiming
@@ -172,6 +213,7 @@ func reset(rig: int) -> void:
 	_burst = 0.0
 	_pause = 0.0
 	_anchor_time = 0.0
+	_rooted_since = _time
 	_known_age = 99.0
 	_last_velocity = Vector3.ZERO
 	_last_known = Vector3.ZERO
@@ -202,6 +244,15 @@ func reset(rig: int) -> void:
 	_reel_after = _time + rng.randf_range(0.5, 2.5)
 	_reel_scan = 0
 	_claw_seen = 0.0
+	_claw_roll = -1.0
+	_fled = false
+	_bare = false
+	_raid_after = 0.0
+	_foe_health = 150
+	_foe_facing = Vector3.ZERO
+	_was_flying = false
+	if rig == Player.Rig.JETPACK:
+		_pick_plan()
 	if not scripted:
 		enter("takeoff" if rig == Player.Rig.JETPACK else "approach")
 
@@ -212,12 +263,38 @@ func on_health(hp: int) -> void:
 		if hp <= 0 and not scripted and _opening_index >= 0:
 			_lost_opening = _rig * OPENING_ANGLES.size() + _opening_index
 			_death_place = _last_feet
+			if _rig == Player.Rig.JETPACK:
+				_lost_plan = _plan
+				_died_flying = int(_was_flying)
+				var gap := _flat(_last_known - _last_feet).length()
+				_range_bias = 4.0 if gap < 9.0 else (-4.0 if gap > 20.0 else 0.0)
 	health = hp
 
 
+# Another plan than last time, hardly ever the one that lost, and away from what it died doing.
+func _pick_plan() -> void:
+	var weights := PackedFloat32Array()
+	for i in JET_PLANS.size():
+		var weight := 1.0
+		if i == _last_plan:
+			weight *= 0.3
+		if i == _lost_plan:
+			weight *= 0.2
+		if _died_flying == 1:
+			weight *= 1.8 if float(JET_PLANS[i].burn) <= 2.0 else 0.7
+		elif _died_flying == 0:
+			weight *= 1.8 if float(JET_PLANS[i].burn) > 2.0 else 0.7
+		weights.append(weight)
+	_plan = rng.rand_weighted(weights)
+	_last_plan = _plan
+
+
 # Gunfire carries: it gives the shooter's place away, roughly.
-func _on_shot_heard(shooter: int, origin: Vector3, _end: Vector3, _struck: bool, _head_hit: bool,
+func _on_shot_heard(shooter: int, origin: Vector3, _end: Vector3, struck: bool, head_hit: bool,
 		weapon: int, _killed: bool) -> void:
+	if struck and shooter == _my_slot:
+		# Its own hit marks, counted as a player counts them.
+		_foe_health -= int(Tuning.WEAPONS[weapon].head if head_hit else Tuning.WEAPONS[weapon].damage)
 	if not scripted and shooter == _foe_slot and weapon != Tuning.Weapon.KNIFE and weapon != Tuning.Weapon.KNIFE_HEAVY:
 		_heard_at = origin + Vector3.DOWN * Tuning.STAND_EYE
 
@@ -239,6 +316,7 @@ func drive(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	if not me.alive:
 		return
 	_last_feet = me.global_position
+	_was_flying = me.mode == Player.Mode.FLY
 	_time += delta
 	phase_time += delta
 	if _layout == null:
@@ -248,6 +326,7 @@ func drive(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	if not _listening and foe != null:
 		_listening = true
 		Net.shot_fired.connect(_on_shot_heard)
+	_my_slot = me.color_slot()
 	_foe_slot = foe.color_slot() if foe != null else -1
 	_perceive(me, foe, delta)
 	_look = Vector3.ZERO
@@ -273,7 +352,14 @@ func drive(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	_descending = cmd.descend
 	if not scripted and me.rig == Player.Rig.CLIMBER:
 		# Lying in wait is meant to be still.
-		if phase in ["wait", "strike"] and phase_time < 0.7:
+		if me.global_position.distance_squared_to(_rooted) > 0.36:
+			_rooted = me.global_position
+			_rooted_since = _time
+		if _time - _rooted_since > 1.8:
+			# One wait after another in the same place: that is long enough.
+			_rooted_since = _time - 1.0
+			_break_loose(cmd, me)
+		elif phase in ["wait", "strike"] and phase_time < 0.7:
 			_anchor_time = 0.0
 		else:
 			_unstick(cmd, me, delta)
@@ -388,6 +474,7 @@ func _perceive_fairly(me: Player, foe: Player, delta: float) -> void:
 			_known_age = 0.0
 			_last_known = foe.global_position
 			_last_velocity = foe.velocity
+			_foe_facing = _flat(foe.get_aim_direction()).normalized()
 		var at_me := me.global_position - _last_known
 		_spotted = _spotted + delta if foe.get_aim_direction().angle_to(at_me) < 0.35 else 0.0
 	else:
@@ -436,7 +523,7 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 		if claw != Vector3.INF:
 			shooting = true
 			rate = lerpf(3.5, 7.5, skill)
-			_steady_error(me, delta)
+			_steady_error(me, delta, true)
 			direction = me.get_eye_position().direction_to(claw)
 		elif armed and foe != null and foe.alive and since_seen < 0.35 and (tracking or not sees and _known_age < 0.35):
 			shooting = sees and tracking
@@ -455,6 +542,8 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 				direction = me.get_eye_position().direction_to(_last_known + Vector3.UP)
 			elif not scripted:
 				direction = direction.rotated(Vector3.UP, sin(_time * 2.2) * 0.9)
+				if me.mode == Player.Mode.FLY:
+					direction = direction.normalized() + Vector3.DOWN * 0.3 # the climber is below
 		elif not scripted and _known_age > STALE:
 			# No news: look about, mostly towards where they were.
 			direction = me.get_eye_position().direction_to(_last_known + Vector3.UP).rotated(Vector3.UP,
@@ -490,7 +579,7 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 		_burst = 0.0
 		return
 	var distance := me.global_position.distance_to(target)
-	var width := atan2((Tuning.HIT_RADIUS if claw == Vector3.INF else Tuning.CLAW_HEAD_RADIUS) * 1.6, maxf(distance, 1.0))
+	var width := atan2((Tuning.HIT_RADIUS if claw == Vector3.INF else _claw_width) * 1.6, maxf(distance, 1.0))
 	if held == Tuning.Weapon.KNIFE:
 		if _pause <= 0.0 and distance < KNIFE_REACH and absf(off_yaw) < 0.35 and absf(off_pitch) < 0.5:
 			cmd.fire = true
@@ -509,7 +598,9 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	if held == Tuning.Weapon.RIFLE:
 		if _burst <= 0.0:
 			_burst = rng.randf_range(0.35, 1.0)
-			claw_bursts += int(claw != Vector3.INF)
+			if claw != Vector3.INF:
+				claw_bursts += 1
+				_burst = 1.0 # it takes most of a second to break
 			_head = rng.randf() < skill * 0.3
 			if _opening:
 				# Braced and unnoticed: the first burst goes to the head.
@@ -520,6 +611,7 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 		cmd.ads = distance > 18.0
 		_burst -= delta
 		if _burst <= 0.0:
+			_bursts_here += 1
 			_pause = rng.randf_range(0.15, 0.45)
 	elif held == Tuning.Weapon.PISTOL or carbine.is_scoped():
 		# One pull of the trigger at a time.
@@ -529,11 +621,13 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 
 
 # The hand's wander, larger on the move and against a fast foe.
-func _steady_error(me: Player, delta: float) -> void:
+func _steady_error(me: Player, delta: float, still := false) -> void:
 	if _error_time <= 0.0:
 		_error_time = 0.18
-		var spread := lerpf(0.058, 0.012, skill) * (1.0 + me.velocity.length() / 14.0
-			+ _last_velocity.length() / 15.0)
+		# Steady flight carries the gun smoothly; feet, pulls and turns shake it more.
+		var smooth: bool = not scripted and me.mode == Player.Mode.FLY and not _flight_turning(me)
+		var spread := lerpf(0.058, 0.012, skill) * (1.0 + me.velocity.length() / (26.0 if smooth else 14.0)
+			+ (0.0 if still else _last_velocity.length() / 15.0))
 		if not scripted and me.mode == Player.Mode.FLY and _flight_turning(me):
 			spread += 0.025
 		_error_goal = Vector2(rng.randfn(), rng.randfn()) * spread
@@ -542,26 +636,71 @@ func _steady_error(me: Player, delta: float) -> void:
 		_error = Vector2.ZERO
 
 
-# The claw of a long reach, when it is the better thing to shoot: the body is out of sight, or a good deal
-# farther off, and it has been in view for a reaction's time. INF otherwise.
+# The claw of a long reach, when it is the better thing to shoot: the body is out of sight, or it is being
+# reeled this way or into cover and is harder to hit than the claw. Seen for a reaction's time first.
+# INF otherwise.
 func _claw_target(me: Player, foe: Player, delta: float) -> Vector3:
 	if scripted or not armed or foe == null or not foe.alive or foe.rig != Player.Rig.CLIMBER \
 			or not foe.wall_climber.is_long_reach():
 		_claw_seen = 0.0
+		_claw_roll = -1.0
+		_claw_picked = false
 		return Vector3.INF
-	var side := 0 if foe.claw_out(0) else 1
-	var held := foe.claw_phase(side) in [&"latched", &"reeling"]
-	var tip := foe.claw_tip(side)
+	if _claw_roll < 0.0:
+		# Whether it thinks of the claw this time.
+		_claw_roll = rng.randf()
+	var arm := 0 if foe.claw_out(0) else 1
+	var held := foe.claw_phase(arm) in [&"latched", &"reeling"]
+	var tip := foe.claw_tip(arm)
 	var eye := me.get_eye_position()
-	var to := tip - eye
-	if me.get_aim_direction().angle_to(to) > VIEW_HALF or not _clear(me, eye, tip - to.normalized() * 0.45):
-		_claw_seen = 0.0
-		return Vector3.INF
+	var chest := foe.global_position + Vector3.UP * 1.1
+	var at := tip
+	_claw_width = Tuning.CLAW_HEAD_RADIUS
+	if not _claw_in_view(me, eye, at):
+		# The head is behind something: the arm just short of it.
+		at = tip.lerp(chest, 0.3)
+		_claw_width = Tuning.CLAW_ARM_RADIUS
+		if not _claw_in_view(me, eye, at):
+			_claw_seen = 0.0
+			return Vector3.INF
 	_claw_seen += delta
 	# In flight it is too quick to hit, but it can be watched.
-	if not held or _claw_seen < reaction() or (sees and to.length() > eye.distance_to(foe.global_position) * 0.8):
+	if not held or _claw_seen < reaction():
 		return Vector3.INF
-	return tip
+	claw_view += delta
+	if not sees or _claw_picked:
+		_pick_claw(delta)
+		return at
+	if _claw_roll > lerpf(0.1, 0.9, skill) or tip.distance_to(chest) < CLAW_WORTH:
+		return Vector3.INF
+	var body_far := eye.distance_to(chest)
+	var claw_far := eye.distance_to(at)
+	# The body's size in the sights shrinks with its speed, as the hand's error grows.
+	var easier := _claw_width / claw_far > Tuning.HIT_RADIUS / (body_far * (1.0 + _last_velocity.length() / 15.0))
+	if easier and (claw_far < body_far - 3.0 or _cover_beside(me, eye, tip)):
+		_pick_claw(delta)
+		return at
+	return Vector3.INF
+
+
+func _pick_claw(delta: float) -> void:
+	claw_worth += delta
+	if not _claw_picked:
+		_claw_picked = true
+		_burst = 0.0
+		_pause = 0.0
+
+
+func _claw_in_view(me: Player, eye: Vector3, at: Vector3) -> bool:
+	var to := at - eye
+	return me.get_aim_direction().angle_to(to) <= VIEW_HALF and _clear(me, eye, at - to.normalized() * 0.45)
+
+
+# Whether a body landing there is a few steps from being out of sight.
+func _cover_beside(me: Player, eye: Vector3, at: Vector3) -> bool:
+	var across := Vector3.UP.cross(_flat(at - eye)).normalized() * 3.0
+	var near := at + (eye - at).normalized() * 0.5
+	return not _clear(me, eye, near + across) or not _clear(me, eye, near - across)
 
 
 # Knife within arm's reach, pistol when the primary has run dry up close, else the primary.
@@ -720,48 +859,22 @@ func _set_descend(cmd: PlayerCommand, wanted: bool) -> void:
 func _fly_route(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 	var feet := me.global_position
 	var fuel := me.jetpack.fuel
-	var flying := me.jetpack.flying
-	var grounded := me.mode == Player.Mode.GROUND
 	if _post == Vector3.INF:
 		_next_post(me, _time < _opening_until)
-	if _should_break(foe):
-		_next_post(me, false)
-	if not flying:
+	if _should_break(foe) and health <= _foe_health:
+		_take_cover(me)
+	if not me.jetpack.flying:
 		_cut_stage = 0
-		if not grounded:
-			# Falling: steer for the post, and catch it with the engine if the fall would miss.
-			_move = _flat(_post - feet)
-			if feet.y < _post.y + 1.0 and me.velocity.y < 0.0 and fuel >= 0.3:
-				cmd.jump = true
-				cmd.jump_pressed = true
+		if me.mode == Player.Mode.GROUND:
+			_on_foot(cmd, me)
 			return
-		var there := _flat(_post - feet).length_squared() < 16.0 and absf(feet.y - _post.y) < 1.2
-		if there and feet.y > 2.0:
-			_perch(cmd, me)
-			return
-		if phase != "takeoff":
-			enter("takeoff")
-			_anchor = feet
-			_still_since = _time
-		if feet.distance_squared_to(_anchor) > 0.5:
-			_anchor = feet
-			_still_since = _time
-		var headroom := _clear(me, me.get_eye_position(), me.get_eye_position() + Vector3.UP * 2.5)
-		if not headroom or _time - _still_since > 2.0:
-			# Under something, or going nowhere: walk out, hopping, and think again.
-			if _time - _still_since > 2.0:
-				_still_since = _time - 1.0
-				side = -side
-				_next_post(me, false)
-				cmd.jump_pressed = true
-			_move = _street_walk(me, _post) if feet.y < 1.5 else _walk(me, _post)
-			return
-		if fuel < (TAKEOFF_FUEL if feet.y > 2.0 else 0.45):
-			_move = _pace(cmd, me)
-			return
-		cmd.jump = true
-		cmd.jump_pressed = true
-		_post_since = _time
+		# Falling: steer for the post, and start the engine to leave or when the fall would miss.
+		_move = _flat(_post - feet)
+		var off := _move.length_squared()
+		var leaving := phase == "takeoff" and off > 6.0
+		if fuel >= 0.3 and off > 1.0 and (leaving and me.velocity.y < 3.0 or me.velocity.y < 0.0 and feet.y < _post.y + 1.0):
+			cmd.jump = true
+			cmd.jump_pressed = true
 		return
 	if phase == "takeoff" or phase == "perch":
 		enter("cruise")
@@ -771,19 +884,77 @@ func _fly_route(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 		# Nearly dry: engine off and fall.
 		_cut_engine(cmd)
 		return
-	if fuel < 0.34 and phase != "land":
+	if phase == "cruise" and _may_raid(me, foe):
+		_start_raid()
+	if phase == "raid":
+		_raid(cmd, me, foe)
+		return
+	if phase != "land" and fuel < maxf(_fuel_to(feet, _post) + 0.08, 0.26):
 		_post = _landing(me)
+		_post_since = _time
 		enter("land")
 	elif _time - _post_since > 4.0 and phase != "land":
 		# No way there: somewhere else.
 		_next_post(me, false)
+	_travel(cmd, me)
+
+
+# On a roof or the street with the engine off.
+func _on_foot(cmd: PlayerCommand, me: Player) -> void:
+	var feet := me.global_position
+	var fuel := me.jetpack.fuel
+	if _flat(_post - feet).length_squared() < 16.0 and absf(feet.y - _post.y) < 1.2 and feet.y > 2.0:
+		_perch(cmd, me)
+		return
+	if phase != "takeoff":
+		enter("takeoff")
+		_anchor = feet
+		_still_since = _time
+	if feet.distance_squared_to(_anchor) > 0.5:
+		_anchor = feet
+		_still_since = _time
+	var stuck := _time - _still_since > 1.6
+	if stuck or not _clear(me, me.get_eye_position(), me.get_eye_position() + Vector3.UP * 2.5):
+		# Under something, or going nowhere: walk out, hopping, and think again.
+		if stuck:
+			_still_since = _time - 1.0
+			side = -side
+			_next_post(me, false)
+			cmd.jump_pressed = true
+		_move = _street_walk(me, _post) if feet.y < 1.5 else _walk(me, _post)
+		return
+	if fuel < maxf(_fuel_to(feet, _post) + 0.08, 0.4):
+		if feet.y > 2.0:
+			_post = feet # not enough to go on: this roof will do
+			_perch(cmd, me)
+		else:
+			_move = _street_walk(me, _cover_point(me) if _patrol == Vector3.ZERO else _patrol)
+		return
+	cmd.jump = true
+	cmd.jump_pressed = true
+	_post_since = _time
+
+
+# On the engine to the post, over what is in the way, and down onto it.
+func _travel(cmd: PlayerCommand, me: Player) -> void:
+	var feet := me.global_position
 	var to := _post - feet
 	var flat := _flat(to)
 	var over := flat.length_squared() < 2.6
+	if phase == "land" and to.y < -0.8 and _cut_stage == 0 and flat.length() < sqrt(-2.0 * to.y / Tuning.GRAVITY) * DROP_DRIFT + 0.6 \
+			and _clear(me, feet + Vector3.UP * 0.3, _post + Vector3.UP * 0.4):
+		# Getting out: cut the engine short of it and fall in on the last of the speed.
+		_move = flat
+		_cut_engine(cmd)
+		return
+	if _cut_stage > 0 and phase == "land":
+		_move = flat
+		_cut_engine(cmd)
+		return
 	if over and to.y < -0.4:
-		# Above it: drop with the engine off, or power down from high up.
+		# Above it: set down on the engine, or in a fight drop with it off.
 		_move = _braked_wish(me, flat)
-		if flat.length_squared() < 1.0 and to.y > -5.0 or _cut_stage > 0:
+		if flat.length_squared() < 1.0 and to.y > -5.0 and _known_age < STALE or _cut_stage > 0:
 			_cut_engine(cmd)
 		else:
 			_set_descend(cmd, true)
@@ -792,10 +963,7 @@ func _fly_route(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 		_move = _braked_wish(me, flat)
 		_set_descend(cmd, true)
 		return
-	var height := minf(_post.y + 1.8, _ceiling - 0.8)
-	var rise_stop := pow(maxf(me.velocity.y, 0.0), 2) / (2.0 * Tuning.FLIGHT_VERTICAL_DECELERATION)
-	var climb_room := _clear(me, me.get_eye_position(), me.get_eye_position() + Vector3.UP * 1.5)
-	cmd.ascend = climb_room and feet.y + rise_stop < height
+	var climb_room := _climb_to(cmd, me, minf(_post.y + 1.8, _ceiling - 0.8))
 	if _time >= _nav_timer:
 		_nav_timer = _time + 0.16
 		var blocked_ahead := not _flight_clear(me, feet, feet + flat.limit_length(4.0))
@@ -804,48 +972,258 @@ func _fly_route(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 		if blocked_ahead and feet.y < _ceiling - 1.5:
 			cmd.ascend = climb_room
 	_move = _braked_wish(me, _flight_way)
+	if phase != "land":
+		return
+	# Leaving under their eyes: weave, and come down on the way where nothing is below.
+	if sees and flat.length_squared() > 25.0 and _move != Vector3.ZERO:
+		if _time >= _weave_at:
+			_weave_at = _time + rng.randf_range(0.5, 0.9)
+			side = -side
+		var way := flat.normalized().rotated(Vector3.UP, 0.6 * side) * 4.0
+		if _within(feet + way).is_equal_approx(feet + way) and _flight_clear(me, feet, feet + way):
+			_move = way
+	if not cmd.ascend and feet.y > _post.y + 2.5 and _clear(me, feet, feet + _move.limit_length(3.0) + Vector3.DOWN * 2.5):
+		_set_descend(cmd, true)
 
 
-# Holding a roof: out to the edge for a look, back to cover, and on before long.
+# Holds ascend until the rise will carry to that height. Returns whether there is room overhead.
+func _climb_to(cmd: PlayerCommand, me: Player, height: float) -> bool:
+	var rise_stop := pow(maxf(me.velocity.y, 0.0), 2) / (2.0 * Tuning.FLIGHT_VERTICAL_DECELERATION)
+	var room := _clear(me, me.get_eye_position(), me.get_eye_position() + Vector3.UP * 1.5)
+	cmd.ascend = room and me.global_position.y + rise_stop < height
+	return room
+
+
+# The share of a tank a flight between two places takes, on the safe side.
+func _fuel_to(from: Vector3, to: Vector3) -> float:
+	return (_flat(to - from).length() / (Tuning.FLIGHT_SPEED * 0.8)
+		+ maxf(0.0, to.y - from.y) / Tuning.FLIGHT_RISE_SPEED + 0.4) / Tuning.FLIGHT_FUEL_TIME
+
+
+# ---- the attack run: round the climber from above, firing, never the same way for long
+
+func _plan_range() -> float:
+	return float(JET_PLANS[_plan].range) + _range_bias
+
+
+func _may_raid(me: Player, foe: Player) -> bool:
+	if foe == null or not sees or _seen_for < reaction() or _time < _raid_after:
+		return false
+	if _flat(_last_known - me.global_position).length_squared() > 32.0 * 32.0 or me.carbine.weapon == Tuning.Weapon.KNIFE:
+		return false
+	if health < 90 and health < _foe_health and _spotted > 0.3 and rng.randf() < skill:
+		# Worn down and looked straight at: not now.
+		_raid_after = _time + 1.0
+		return false
+	_refuge = _landing(me)
+	_refuge_at = _time + 0.35
+	return me.jetpack.fuel > _fuel_to(me.global_position, _refuge) + 0.25
+
+
+func _start_raid() -> void:
+	enter("raid")
+	_raid_hp = health
+	_raid_time = float(JET_PLANS[_plan].burn) * lerpf(0.55, 1.0, skill) * rng.randf_range(0.8, 1.2)
+	if health < HURT_HEALTH:
+		_raid_time *= 0.6
+	_weave_at = 0.0
+	_nav_timer = 0.0
+
+
+# A climber on its way out, quicker than it can be hit from here.
+func _fleeing(me: Player) -> bool:
+	var to := _flat(_last_known - me.global_position)
+	return _known_age < 0.8 and _last_velocity.length_squared() > 81.0 and to.length() > _plan_range() \
+		and _last_velocity.dot(to) > 0.0
+
+
+func _raid(cmd: PlayerCommand, me: Player, foe: Player) -> void:
+	var feet := me.global_position
+	if _time >= _refuge_at:
+		_refuge_at = _time + 0.35
+		_refuge = _landing(me)
+	var chasing := _fleeing(me)
+	var low := me.jetpack.fuel < _fuel_to(feet, _refuge) + 0.12
+	var beaten := _raid_hp - health >= lerpf(90.0, 32.0, skill) and health < _foe_health
+	var finishing := sees and _foe_health < minf(health, 80.0)
+	if low or beaten or since_seen > 1.2 or (phase_time > _raid_time and not chasing and not finishing):
+		_raid_after = _time + rng.randf_range(0.6, 1.4) * lerpf(4.0, 1.0, skill)
+		_nav_timer = 0.0
+		if since_seen > 1.2 and not low and not beaten and me.jetpack.fuel > 0.5:
+			_next_post(me, false) # lost it: on to where it went
+			enter("cruise")
+		else:
+			_post = _refuge
+			_post_since = _time
+			enter("land")
+		_travel(cmd, me)
+		return
+	if _time >= _weave_at:
+		_weave_at = _time + rng.randf_range(0.8, 1.7) * lerpf(2.0, 1.0, skill)
+		_bob = rng.randf_range(-2.5, 2.5)
+		_lean = rng.randf_range(-0.35, 0.35)
+		side = -side
+		if _known_age < 0.5 and rng.randf() < skill * 0.6:
+			# Round towards its back, when it is not already looking this way.
+			var away := _flat(feet - _last_known)
+			var off := _foe_facing.signed_angle_to(away, Vector3.UP)
+			if absf(off) > 0.5:
+				side = -signf(off)
+	if _time >= _nav_timer:
+		_nav_timer = _time + 0.12
+		_flight_way = _raid_heading(me, chasing)
+	_move = _flight_way
+	var height := minf(maxf(_last_known.y, 0.0) + float(JET_PLANS[_plan].height) + _bob, _ceiling - 0.8)
+	_climb_to(cmd, me, height if _flight_way != Vector3.ZERO else _ceiling - 0.8)
+	if not cmd.ascend and feet.y > height + 1.0 and _clear(me, feet, feet + Vector3.DOWN * 3.0):
+		_set_descend(cmd, true)
+
+
+# Sideways to the climber, in or out to the range of the plan, where there is room and it stays in sight.
+func _raid_heading(me: Player, chasing: bool) -> Vector3:
+	var feet := me.global_position
+	var centre := _last_known + _flat(_last_velocity) * 0.4
+	var to := _flat(centre - feet)
+	var ahead := to.normalized()
+	var pull := clampf((to.length() - _plan_range()) / 6.0 + _lean, -1.0, 1.6 if chasing else 1.0)
+	var speed := _flat(me.velocity).length()
+	var length := speed * speed / (2.0 * Tuning.FLIGHT_TURN_BRAKE) + 2.5
+	var spare := Vector3.ZERO
+	for turn: float in [side, -side]:
+		# With the view on the climber, UP x ahead is to the left.
+		var way := (Vector3.UP.cross(ahead) * turn * (0.5 if chasing else 1.0) + ahead * pull).normalized()
+		var next := feet + way * length
+		if not _within(next).is_equal_approx(next) or not _flight_clear(me, feet, next):
+			continue
+		if _clear(me, next + Vector3.UP * Tuning.STAND_EYE, _last_known + Vector3.UP * 1.1):
+			side = turn
+			return way * length
+		if spare == Vector3.ZERO:
+			spare = way * length
+	return spare if spare != Vector3.ZERO else _open_heading(me, ahead * signf(pull) * 4.0)
+
+
+# ---- the jetpack on a roof: refuel behind cover, look out, fire, be gone
+
+func _takeoff_fuel(me: Player) -> float:
+	if _fled or _known_age < 1.0 and me.global_position.distance_squared_to(_last_known) < 49.0:
+		return 0.4
+	if _bare:
+		return 0.5
+	return 0.65 if sees else lerpf(0.95, 0.8, skill)
+
+
 func _perch(cmd: PlayerCommand, me: Player) -> void:
 	var feet := me.global_position
+	var plan: Dictionary = JET_PLANS[_plan]
 	if phase != "perch":
 		enter("perch")
 		_peek = false
-		_peek_until = _time
-		_post_until = _time + rng.randf_range(2.5, 5.0) + (1.0 - skill) * 2.0
+		_fled = false
+		_bursts_here = 0
+		_peeks_left = plan.peeks
+		_peek_until = _time + rng.randf_range(0.7, 1.4) * lerpf(1.0, 0.4, skill)
+		_post_until = _time + float(plan.stay) * rng.randf_range(0.7, 1.4) + (1.0 - skill) * 3.0
 		_anchor = feet
 		_still_since = _time
-		var to_foe := _flat(_last_known - feet).normalized()
-		_peek_at = _footing(me, to_foe, 3.5)
-		_hide_at = _footing(me, -to_foe, 2.5)
-		if _flat(_peek_at - _hide_at).length_squared() < 1.0:
-			var across := Vector3.UP.cross(to_foe)
-			_peek_at = _footing(me, across, 2.0)
-			_hide_at = _footing(me, -across, 2.0)
-	if _time >= _peek_until:
-		_peek = not _peek
-		_peek_until = _time + (rng.randf_range(0.8, 1.2) * lerpf(2.2, 1.1, skill) if _peek
-			else rng.randf_range(0.4, 1.3))
-	if _under_fire < 0.2 and _peek:
-		# Shot at: down, and the better the bot the sooner it leaves.
-		_peek = false
-		_peek_until = _time + rng.randf_range(0.6, 1.2)
-		_post_until = minf(_post_until, _time + lerpf(2.5, 0.4, skill))
-	var to := _flat((_peek_at if _peek else _hide_at) - feet)
-	_move = to.normalized() if to.length_squared() > 0.1 else Vector3.ZERO
-	if _move == Vector3.ZERO and _time - _still_since > 0.9:
-		_move = _pace(cmd, me)
+		_survey_roof(me)
+	elif _time >= _survey_at:
+		_survey_roof(me)
 	if feet.distance_squared_to(_anchor) > 0.5:
 		_anchor = feet
 		_still_since = _time
-	var stale := _time - _still_since > 2.0
-	if (_time >= _post_until or stale) and me.jetpack.fuel >= TAKEOFF_FUEL:
+	if _under_fire < 0.2 and not _fled:
+		# Shot at: out of it, and the better the bot the sooner it is off this roof.
+		_fled = true
+		_peek = false
+		_peek_until = _time + rng.randf_range(0.8, 1.4)
+		_post_until = minf(_post_until, _time + lerpf(1.4, 0.0, skill))
+	elif _peek and _bursts_here > 0:
+		# Said its piece: the next look is from another place, or another roof.
+		_bursts_here = 0
+		_peek = false
+		_peeks_left -= 1
+		_peek_until = _time + rng.randf_range(0.4, 0.9)
+		_survey_roof(me)
+		if _peeks_left <= 0:
+			_post_until = minf(_post_until, _time)
+	if _time >= _peek_until:
+		_peek = not _peek
+		_peek_until = _time + (rng.randf_range(0.7, 1.1) * lerpf(1.8, 1.1, skill) if _peek else rng.randf_range(0.5, 1.1))
+	if (_time >= _post_until or _bare or _time - _still_since > 1.6) and me.jetpack.fuel >= _takeoff_fuel(me):
 		_next_post(me, _time < _opening_until)
+	if _bare:
+		_move = _dodge(cmd, me)
+	else:
+		var to := _flat((_peek_at if _peek else _hide_at) - feet)
+		if to.length_squared() > 0.12:
+			_move = to.normalized()
+			_rest_until = _time + rng.randf_range(0.15, 0.5)
+		elif _peek:
+			_move = _dodge(cmd, me)
+		elif _time >= _rest_until:
+			# Along the cover to its other end.
+			var other := _hide_other
+			_hide_other = _hide_at
+			_hide_at = other
+			if _flat(_hide_at - feet).length_squared() < 0.3:
+				_move = _pace(cmd, me)
 	if not sees and _known_age > 0.35:
 		# Sweep the way they are likely to come.
 		_look = me.get_eye_position().direction_to(_last_known + Vector3.UP).rotated(Vector3.UP,
 			sin(_time * 1.7) * 0.9)
+
+
+# Sorts the footing about it into what the climber can see and what it cannot, from where it is thought to be.
+func _survey_roof(me: Player) -> void:
+	_survey_at = _time + 1.2
+	var feet := me.global_position
+	var theirs := _last_known + Vector3.UP * Tuning.STAND_EYE
+	var turn := rng.randf() * TAU
+	var near := INF
+	var wide := -1.0
+	var look := -INF
+	_hide_at = Vector3.INF
+	_peek_at = Vector3.INF
+	for i in 9:
+		var at := feet if i == 8 else _footing(me, Vector3.FORWARD.rotated(Vector3.UP, turn + TAU * i / 8.0), 3.0)
+		var away := at.distance_squared_to(feet)
+		if i < 8 and away < 0.5:
+			continue
+		if _clear(me, theirs, at + Vector3.UP * 1.1):
+			var score := rng.randf() * 4.0 - sqrt(away)
+			if score > look:
+				look = score
+				_peek_at = at
+		elif away < near:
+			near = away
+			_hide_at = at
+	_bare = _hide_at == Vector3.INF
+	if _bare:
+		return
+	_hide_other = _hide_at
+	for i in 8:
+		var at := _footing(me, Vector3.FORWARD.rotated(Vector3.UP, turn + TAU * i / 8.0), 2.0)
+		var gap := at.distance_squared_to(_hide_at)
+		if gap > wide and not _clear(me, theirs, at + Vector3.UP * 1.1):
+			wide = gap
+			_hide_other = at
+	if _peek_at == Vector3.INF:
+		# Nothing to see from here: the edge towards them.
+		_peek_at = _footing(me, _flat(_last_known - feet).normalized(), 3.5)
+
+
+# In the open on a roof: across their line, one way and the other.
+func _dodge(cmd: PlayerCommand, me: Player) -> Vector3:
+	var across := Vector3.UP.cross(_flat(_last_known - me.global_position)).normalized()
+	if _time >= _weave_at:
+		_weave_at = _time + rng.randf_range(0.35, 0.9)
+		side = -side
+	for turn: float in [side, -side]:
+		if _flat(_footing(me, across * turn, 1.0) - me.global_position).length_squared() > 0.8:
+			side = turn
+			return across * turn
+	return _pace(cmd, me)
 
 
 # Shifting about on a roof; where there is no room to, a hop.
@@ -875,13 +1253,17 @@ func _footing(me: Player, way: Vector3, reach: float) -> Vector3:
 	return best
 
 
-# Weighs a few roofs: a look at where they are thought to be, height and cover, not where it has just been.
+# Weighs a few roofs: a look at where they are thought to be, height, cover, their blind side, and not
+# where it has just been.
 func _next_post(me: Player, opening: bool) -> void:
 	var feet := me.global_position
 	var posts := _streets.posts
 	var theirs := _last_known + Vector3.UP * 1.1
 	var ahead := _flat(_last_known - feet).normalized()
-	var reach := maxf(14.0, (me.jetpack.fuel - 0.3) * Tuning.FLIGHT_FUEL_TIME * Tuning.FLIGHT_SPEED * 0.7)
+	var fuel := me.jetpack.fuel - 0.1
+	var hurt := health < HURT_HEALTH
+	var want := _plan_range() + (4.0 if hurt else 0.0)
+	var behind := float(JET_PLANS[_plan].behind) * skill if _known_age < 3.0 else 0.0
 	var noise := lerpf(10.0, 3.0, skill)
 	var best := Vector3.INF
 	var best_score := -INF
@@ -889,13 +1271,15 @@ func _next_post(me: Player, opening: bool) -> void:
 		var index := rng.randi_range(0, posts.size() - 1)
 		var at := posts[index]
 		var away := _flat(at - feet).length()
-		if away < 6.0 or away > reach:
+		if away < 6.0 or _fuel_to(feet, at) > fuel:
 			continue
 		var range_to := _flat(at - _last_known).length()
-		var score := rng.randf() * noise + mini(_streets.cover[index], 4) * 1.2 \
-			+ minf(at.y - _last_known.y, 8.0) * 0.45 - absf(range_to - 14.0) * 0.35 - away * 0.06
-		if range_to < 9.0:
+		var score := rng.randf() * noise + mini(_streets.cover[index], 4) * (2.0 if hurt else 1.2) \
+			+ minf(at.y - _last_known.y, 8.0) * 0.45 - absf(range_to - want) * 0.35 - away * 0.06
+		if range_to < 7.0:
 			score -= 8.0
+		if behind > 0.0:
+			score -= _foe_facing.dot(_flat(at - _last_known).normalized()) * behind
 		for used in _recent_posts:
 			if at.distance_squared_to(used) < 100.0:
 				score -= 4.0
@@ -906,7 +1290,7 @@ func _next_post(me: Player, opening: bool) -> void:
 			score += 16.0 - off * 24.0 - absf(away - 18.0) * 0.3
 		if score <= best_score - 4.0:
 			continue
-		if _clear(me, at + Vector3.UP * Tuning.STAND_EYE, theirs):
+		if _clear(me, at + Vector3.UP * Tuning.STAND_EYE, theirs) != hurt:
 			score += 4.0
 		if score > best_score:
 			best_score = score
@@ -918,6 +1302,18 @@ func _next_post(me: Player, opening: bool) -> void:
 		_recent_posts.remove_at(0)
 	if phase == "perch":
 		enter("takeoff")
+
+
+# Hurt: out of their sight, by the nearest way.
+func _take_cover(me: Player) -> void:
+	_raid_after = _time + rng.randf_range(2.0, 4.0)
+	if me.jetpack.flying:
+		_post = _landing(me)
+		_post_since = _time
+		_nav_timer = 0.0
+		enter("land")
+	elif me.jetpack.fuel >= 0.4:
+		_next_post(me, false)
 
 
 func _cut_engine(cmd: PlayerCommand) -> void:
@@ -1149,7 +1545,7 @@ func _plan_reel(me: Player) -> bool:
 	var at := goal
 	enter("reel")
 	goal = at
-	_reel_after = _time + rng.randf_range(4.0, 7.0)
+	_reel_after = _time + (0.2 if reel_often else rng.randf_range(4.0, 7.0))
 	return true
 
 
@@ -1393,19 +1789,25 @@ func _lie(cmd: PlayerCommand, me: Player) -> void:
 
 # ---- the jetpack's caution
 
-# The nearest covered roof the tank still reaches, the ground only if there is none.
+# The nearest covered roof the tank still reaches, out of their sight if there is one, the ground only if
+# there is none.
 func _landing(me: Player) -> Vector3:
 	var feet := me.global_position
-	var reach := maxf(3.0, (me.jetpack.fuel - 0.08) * Tuning.FLIGHT_FUEL_TIME * Tuning.FLIGHT_SPEED * 0.6)
+	var theirs := _last_known + Vector3.UP * Tuning.STAND_EYE
+	var fuel := me.jetpack.fuel - 0.04
 	var best := Vector3(feet.x, 0.0, feet.z)
 	var best_score := -INF
 	for i in _streets.posts.size():
 		var at := _streets.posts[i]
-		var away := _flat(at - feet).length()
-		if away > reach or at.y > feet.y + 0.5:
+		if at.y > feet.y + 2.5:
 			continue
-		var score := mini(_streets.cover[i], 4) * 1.5 - away * 0.5 + at.y * 0.2
-		if score > best_score and _flight_clear(me, feet, Vector3(at.x, feet.y, at.z)):
+		var away := _flat(at - feet).length()
+		var score := mini(_streets.cover[i], 4) * 1.2 - away * 0.5 + at.y * 0.2
+		if score + LANDING_HIDDEN <= best_score or _fuel_to(feet, at) > fuel:
+			continue
+		if not _clear(me, theirs, at + Vector3.UP * 1.1):
+			score += LANDING_HIDDEN
+		if score > best_score and _flight_clear(me, feet, Vector3(at.x, maxf(feet.y, at.y + 0.5), at.z)):
 			best_score = score
 			best = at
 	return best
@@ -1498,15 +1900,19 @@ func _unstick(cmd: PlayerCommand, me: Player, delta: float) -> void:
 		_anchor = me.global_position
 		_anchor_time = 0.0
 	elif _anchor_time > 1.2:
-		_anchor_time = 0.0
-		_start_route()
-		_escape_until = _time + 0.55
-		_escape_way = me.wall_n if me.mode == Player.Mode.WALL else _open_footing(me)
-		if me.mode == Player.Mode.GROUND:
-			cmd.jump_pressed = true
-		elif me.mode == Player.Mode.WALL:
-			cmd.jump_pressed = true
-			cmd.move = Vector2.ZERO
+		_break_loose(cmd, me)
+
+
+func _break_loose(cmd: PlayerCommand, me: Player) -> void:
+	_anchor_time = 0.0
+	_start_route()
+	_escape_until = _time + 0.55
+	_escape_way = me.wall_n if me.mode == Player.Mode.WALL else _open_footing(me)
+	if me.mode == Player.Mode.GROUND:
+		cmd.jump_pressed = true
+	elif me.mode == Player.Mode.WALL:
+		cmd.jump_pressed = true
+		cmd.move = Vector2.ZERO
 
 
 func _open_footing(me: Player) -> Vector3:
