@@ -144,6 +144,11 @@ func _physics_process(delta: float) -> void:
 		return
 	var eye := _tick_eye()
 	_read_camera(_pose.screen, eye)
+	# The arm a reach throws is drawn from its claw; the other keeps its hold and must not go out with it.
+	if _view.claws[0].out or _view.claws[1].out:
+		_pose.arm_phase = 0
+		_pose.target = Vector3.INF
+		_pose.landing_feet = Vector3.INF
 	_solver.step(_pose, delta)
 	_report_plants()
 	_find_opponents()

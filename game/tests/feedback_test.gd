@@ -1,5 +1,6 @@
 extends Node3D
 
+const Tuning = preload("res://core/tuning.gd")
 const HitAudio = preload("res://audio/feedback/hit_audio.gd")
 const MoveAudio = preload("res://audio/feedback/move_audio.gd")
 const HitEffects = preload("res://combat/hit_effects.gd")
@@ -171,8 +172,8 @@ func _test_movement(local: bool) -> void:
 	for index in range(10):
 		_state(player, move, Player.Mode.WALL, Vector3.UP * 10.0, Vector3.BACK)
 	_state(player, move, Player.Mode.WALL, Vector3.ZERO, Vector3.RIGHT)
-	_state(player, move, Player.Mode.TRANSFER, Vector3(2.96, 0.0, 17.75))
-	_state(player, move, Player.Mode.TRANSFER, Vector3(2.96, 0.0, 17.75))
+	_state(player, move, Player.Mode.TRANSFER, Vector3(2.96, 0.0, Tuning.WALL_DASH_SPEED))
+	_state(player, move, Player.Mode.TRANSFER, Vector3(2.96, 0.0, Tuning.WALL_DASH_SPEED))
 	_state(player, move, Player.Mode.WALL, Vector3.ZERO, Vector3.RIGHT)
 	_state(player, move, Player.Mode.TRANSFER, Vector3.RIGHT * 15.0)
 	_state(player, move, Player.Mode.AIR, Vector3.RIGHT * 13.0)
@@ -186,8 +187,8 @@ func _test_movement(local: bool) -> void:
 		move.reset()
 		move.events.clear()
 		_state(player, move, Player.Mode.WALL, Vector3.ZERO, Vector3.RIGHT)
-		_state(player, move, Player.Mode.AIR, Vector3(2.96, -0.3, 17.75))
-		_state(player, move, Player.Mode.AIR, Vector3(2.96, -0.5, 17.75))
+		_state(player, move, Player.Mode.AIR, Vector3(2.96, -0.3, Tuning.WALL_DASH_SPEED))
+		_state(player, move, Player.Mode.AIR, Vector3(2.96, -0.5, Tuning.WALL_DASH_SPEED))
 		_state(player, move, Player.Mode.WALL, Vector3.ZERO, Vector3.RIGHT)
 		_state(player, move, Player.Mode.AIR, Vector3(14.9, -0.4, 0.0))
 		_state(player, move, Player.Mode.WALL, Vector3.ZERO, Vector3.RIGHT)

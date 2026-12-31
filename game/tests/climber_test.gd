@@ -19,6 +19,8 @@ var _longest_glide: int
 # The sweeps run thousands of cases. Their walls are still and every move is a direct query,
 # so their ticks run back to back instead of waiting 1/60 s each.
 var _batched: bool
+var _arms_most: int
+var _shorts: int
 var _ticks: int
 
 
@@ -39,12 +41,12 @@ func _ready() -> void:
 		if arg.begins_with("--only="):
 			only = arg.get_slice("=", 1)
 	for part: Callable in [_test_grab, _test_climb, _test_corners, _test_view_keys, _test_same_building_target, _test_transfers, _test_reach, _test_reach_limit, _test_air_reach, _test_floor_grapple, _test_ramp, _test_walk_into, _test_no_stalls, _test_weapon_climb, _test_ledge, _test_window_ledge, _test_default_launch, _test_dash_directions, _test_dash_catches, _test_dash_corner_repro, _test_grab_after_miss, _test_dash_corners, _test_grab_and_launch_corners, _test_presses_in_glide, _test_peek_support, _test_diagonal_faces, _test_lips, _test_dash_room, _test_dash_recharge, _test_dash_along_wall, _test_falling_transfer, _test_blocked_corner,
-			_test_floor_climb, _test_floor_to_wall, _test_long_reach, _test_long_reach_ends, _test_break]:
+			_test_floor_climb, _test_floor_to_wall, _test_long_reach, _test_long_reach_ends, _test_hold_again, _test_hold_anywhere, _test_tap, _test_break]:
 		if only.is_empty() or only in part.get_method():
 			await part.call()
 	if only.is_empty():
 		# The start of a pull, while leaning round an edge and climbing at once.
-		_expect(_fastest <= 25.0 and _longest_glide > 0, "No tick after a catch moves faster than 25 m/s (%.2f m/s, longest glide %d ticks)" % [_fastest, _longest_glide])
+		_expect(_fastest <= 31.0 and _longest_glide > 0, "No tick after a catch moves faster than 31 m/s (%.2f m/s, longest glide %d ticks)" % [_fastest, _longest_glide])
 	for part: Callable in [_test_undersides, _test_remote, _test_arena]:
 		if only.is_empty() or only in part.get_method():
 			await part.call()
@@ -95,8 +97,9 @@ func _test_climb() -> void:
 		if _player.pull_count != prior_count and is_inf(first_plant):
 			first_plant = (i + 1) * DELTA
 	var climb_speed := _player.global_position.distance_to(start) / (ticks * DELTA)
-	_expect(absf(climb_speed - Tuning.CLIMB_SPEED) <= Tuning.CLIMB_SPEED * 0.05,
-		"Average climb speed is %.2f m/s" % climb_speed)
+	# From rest, so the heave is in it; _test_floor_climb measures the full speed.
+	_expect(climb_speed > Tuning.CLIMB_SPEED * 0.9 and climb_speed < Tuning.CLIMB_SPEED * 1.02,
+		"Average climb speed over the first two pulls is %.2f m/s" % climb_speed)
 	_expect(first_plant <= Tuning.CLIMB_PULL_DELAY, "First claw plants within %.0f ms" % (Tuning.CLIMB_PULL_DELAY * 1000))
 	_expect(holds_gap, "Holding and climbing maintain the 0.40 m capsule gap")
 	start = _player.global_position
@@ -105,8 +108,12 @@ func _test_climb() -> void:
 	_expect(_player.global_position.z < start.z, "Reversing switches direction on the next tick")
 	start = _player.global_position
 	cmd.move = Vector2.ZERO
+	for _i in range(6):
+		await _step(cmd)
+	var rest := _player.global_position
 	await _step(cmd)
-	_expect(_player.global_position == start, "Climbing input release stops the body immediately")
+	_expect(_player.global_position == rest and rest.distance_to(start) < 0.7 and _holds_wall(),
+		"With the keys released the body runs out %.2f m and rests on the wall" % rest.distance_to(start))
 
 	await _place(Vector3(0.8, 1, 3.45))
 	await _grab(Vector3.LEFT)
@@ -509,7 +516,7 @@ func _test_no_stalls() -> void:
 	await _grab(Vector3.LEFT)
 	var cmd := _look(Vector3.LEFT)
 	cmd.move = Vector2.DOWN
-	for _i in range(13): # farther on stands the next building, which it would climb
+	for _i in range(10): # farther on stands the next building, which it would climb
 		await _step(cmd)
 	_expect(_player.mode == Player.Mode.GROUND and _player.global_position.x > 1.5, "S at the foot of a wall steps off and walks back (%s)" % _player.global_position)
 
@@ -554,7 +561,7 @@ func _test_weapon_climb() -> void:
 		for _i in range(ticks):
 			await _step(cmd)
 		var speed := _player.global_position.distance_to(start) / (ticks * DELTA)
-		_expect(_player.weapon == held and absf(speed - Tuning.CLIMB_SPEED * factor) <= Tuning.CLIMB_SPEED * factor * 0.05
+		_expect(_player.weapon == held and speed > Tuning.CLIMB_SPEED * factor * 0.9 and speed < Tuning.CLIMB_SPEED * factor * 1.02
 			and _player.pull_count - plants >= 2,
 			"Climbing with the %s: %.2f m/s, %d plants" % [Tuning.WEAPONS[held]["name"], speed, _player.pull_count - plants])
 
@@ -648,8 +655,8 @@ func _test_dash_directions() -> void:
 	_expect(highlighted and _player.mode == Player.Mode.TRANSFER and not _marker().visible
 		and is_zero_approx(_player.transfer_ready) and _player.global_position.z < start.z - 0.28,
 		"Space with A and W dashes left and takes priority over the highlighted transfer")
-	_expect(is_equal_approx(_player.velocity.length(), 18.0) and is_zero_approx(_player.velocity.y)
-		and is_zero_approx(_player.velocity.x), "Left dash starts horizontal at 18 m/s, along the wall only")
+	_expect(is_equal_approx(_player.velocity.length(), Tuning.WALL_DASH_SPEED) and is_zero_approx(_player.velocity.y)
+		and is_zero_approx(_player.velocity.x), "Left dash starts horizontal at 22.5 m/s, along the wall only")
 	cmd.jump_pressed = false
 	for _i in range(8):
 		await _step(cmd)
@@ -667,10 +674,10 @@ func _test_dash_directions() -> void:
 		"Space with D and S dashes right, flattening the inward component and pitch")
 	cmd.jump_pressed = false
 	cmd.move = Vector2.ZERO
-	for _i in range(26):
+	for _i in range(21):
 		await _step(cmd)
 	_expect(_player.mode == Player.Mode.AIR and is_equal_approx(_player.global_position.y, start.y)
-		and _player.global_position.z > start.z + 7.9, "The horizontal dash ends in open air after 0.45 s")
+		and _player.global_position.z > start.z + 7.9, "The horizontal dash ends in open air after 0.36 s")
 	await _step(cmd)
 	var fell := _player.mode == Player.Mode.AIR and _player.velocity.y < 0.0
 	for _i in range(40):
@@ -1294,7 +1301,7 @@ func _test_blocked_corner() -> void:
 	await _grab(Vector3.LEFT)
 	var cmd := _look(Vector3.LEFT)
 	cmd.move = Vector2.LEFT
-	for _i in range(20):
+	for _i in range(14):
 		await _step(cmd)
 	var from := _player.global_position
 	cmd.move = Vector2.UP
@@ -1303,7 +1310,7 @@ func _test_blocked_corner() -> void:
 	_expect(_player.mode == Player.Mode.WALL and _player.global_position.y > from.y + 1.0,
 		"Forward at a blocked corner climbs (%s to %s)" % [from, _player.global_position])
 	cmd.move = Vector2.LEFT
-	for _i in range(20):
+	for _i in range(14):
 		await _step(cmd)
 	cmd.move = Vector2.ZERO
 	for _i in range(20):
@@ -1450,7 +1457,7 @@ func _test_undersides() -> void:
 		if mantled:
 			break
 	_expect(swung and mantled and most < PULL_STEP, "Under to side face to the top by holding W (%.2f m in a tick)" % most)
-	_expect(round_ticks > 20 and round_ticks < 32 and is_equal_approx(_player.yaw, east.yaw) and is_equal_approx(_player.pitch, east.pitch),
+	_expect(round_ticks > 15 and round_ticks < 26 and is_equal_approx(_player.yaw, east.yaw) and is_equal_approx(_player.pitch, east.pitch),
 		"The swing round the lip takes %d ticks and leaves the view alone" % round_ticks)
 
 	# Down the side face, under the lip and inward.
@@ -1523,7 +1530,7 @@ func _test_under_dash() -> void:
 		cmd.jump_pressed = false
 		var level := true
 		var fast := 0.0
-		for _i in range(12):
+		for _i in range(9):
 			var before := _player.global_position
 			await _step(cmd)
 			fast = maxf(fast, _player.global_position.distance_to(before))
@@ -1537,7 +1544,7 @@ func _test_under_dash() -> void:
 	await get_tree().physics_frame
 	await _aim_grab(Vector3(3, 0.04, 22), Vector3(3, 9, 22))
 	var start := _player.global_position
-	await _under_dash(Vector3.RIGHT, Vector2.UP)
+	await _under_dash(Vector3.RIGHT, Vector2.UP, 22)
 	var length := _player.global_position.x - start.x
 	_expect(_hanging() and length > 7.5 and length < 9.5, "A dash re-grabs the underside at its end (%.2f m)" % length)
 	await _hold(_keys(Vector3.RIGHT, Vector2.ZERO), 8) # settled on the deck, still recharging
@@ -1846,9 +1853,10 @@ func _test_floor_climb() -> void:
 	var pulls := roundi(4.0 * Tuning.CLIMB_PULL_PERIOD / DELTA)
 	await _place(Vector3(20, 0.04, 20), 10)
 	var cmd := _keys(Vector3.LEFT, Vector2.UP)
+	await _pace(cmd, 12) # up to speed
 	var plants := _player.pull_count
 	var pace := await _pace(cmd, pulls)
-	_expect(absf(pace - 12.5) < 0.7 and _player.mode == Player.Mode.GROUND and _player.wall_climber.floor_climbing
+	_expect(absf(pace - 15.625) < 0.8 and _player.mode == Player.Mode.GROUND and _player.wall_climber.floor_climbing
 		and _player.pull_count - plants >= 4, "Open ground is crossed at climbing speed, in pulls (%.2f m/s)" % pace)
 	cmd.fire = true
 	var before := _shots
@@ -1857,18 +1865,34 @@ func _test_floor_climb() -> void:
 	cmd = _look(Vector3.LEFT)
 	var at := _player.global_position
 	await _step(cmd)
-	_expect(_player.global_position.distance_to(at) < 0.01, "Letting go of the keys stops it at once")
+	var drops: Array[float] = []
+	var speed := INF
+	for _i in range(8):
+		var before_stop := _player.global_position
+		await _step(cmd)
+		drops.append(speed - before_stop.distance_to(_player.global_position) / DELTA)
+		speed = before_stop.distance_to(_player.global_position) / DELTA
+	var stop := _player.global_position.distance_to(at)
+	_expect(stop > 0.15 and stop < 0.7 and is_zero_approx(speed) and drops.min() > -0.01,
+		"With the keys let go it runs out within 0.7 m (%.2f m)" % stop)
+	# From rest the first tick is no jump to full speed, and a tenth of a second later the pull is whole.
+	await _place(Vector3(20, 0.04, 20), 10)
+	at = _player.global_position
+	await _step(_keys(Vector3.LEFT, Vector2.UP))
+	speed = _player.global_position.distance_to(at) / DELTA
+	_expect(speed > 8.0 and speed < Tuning.CLIMB_SPEED, "It starts with a heave (%.1f m/s on the first tick)" % speed)
 
 	await _place(Vector3(-7, 3.04, -3), 10)
-	pace = await _pace(_keys(Vector3(1, 0, 1), Vector2.UP), pulls / 2)
-	_expect(absf(pace - 12.5) < 0.9 and absf(_player.global_position.y - 3.0) < 0.05, "A roof is crossed just as fast (%.2f m/s)" % pace)
+	await _pace(_keys(Vector3(1, 0, 1), Vector2.UP), 6)
+	pace = await _pace(_keys(Vector3(1, 0, 1), Vector2.UP), pulls / 4)
+	_expect(absf(pace - 15.625) < 1.2 and absf(_player.global_position.y - 3.0) < 0.05, "A roof is crossed just as fast (%.2f m/s)" % pace)
 
 	await _place(Vector3(20, 0.04, 20), 10)
 	cmd = _keys(Vector3.LEFT, Vector2.UP)
 	cmd.crouch = true
 	await _step(cmd)
 	pace = await _pace(cmd, 30)
-	_expect(absf(pace - 3.75) < 0.1, "Crouched it creeps at 3.75 m/s (%.2f)" % pace)
+	_expect(absf(pace - 4.69) < 0.1, "Crouched it creeps at 4.69 m/s (%.2f)" % pace)
 
 	# A jump keeps the climbing speed and still comes down.
 	await _place(Vector3(24, 0.04, 20), 10)
@@ -1886,7 +1910,7 @@ func _test_floor_climb() -> void:
 	var smooth := _box("Smooth floor", Vector3(-25, 0.05, 25), Vector3(8, 0.1, 8), 2)
 	await _place(Vector3(-22, 0.14, 25), 10)
 	pace = await _pace(_keys(Vector3.LEFT, Vector2.UP), 40)
-	_expect(absf(pace - 6.875) < 0.1, "A floor the claws cannot hold is walked at 6.88 m/s (%.2f)" % pace)
+	_expect(absf(pace - 8.594) < 0.1, "A floor the claws cannot hold is walked at 8.59 m/s (%.2f)" % pace)
 	smooth.free()
 
 	# Down a steep ramp at full speed without leaving it.
@@ -2005,7 +2029,7 @@ func _test_long_reach() -> void:
 	_expect(_player.mode == Player.Mode.GROUND and is_equal_approx(climber.long_ready(), 1.0), "It neither pulls nor costs the long reach")
 
 	var fired := await _hold_grab(cmd, 30, _is_claw(&"flying"))
-	_expect(absi(fired - 12) <= 1 and climber.is_long_reach(), "Holding the key fires the long claw after 0.2 s (%d ticks)" % fired)
+	_expect(fired == 8 and climber.is_long_reach(), "Holding the key fires the long claw after 0.13 s (%d ticks)" % fired)
 	var side := 0 if climber.claw_out(0) else 1
 	_expect(not climber.claw_out(1 - side) and _player.claw_phase(1 - side) == &"idle", "One claw flies, the other stays home")
 	var from := climber.claw_tip(side)
@@ -2037,6 +2061,157 @@ func _test_long_reach() -> void:
 	await _hold_grab(cmd, 150, func() -> bool: return climber.long_landings > 1)
 	await _release(cmd, 3)
 	_expect(_player.mode == Player.Mode.GROUND and _player.global_position.x > LONG_AT.x + 14.0, "The long claw takes the floor (%s)" % _player.global_position)
+	_close_street()
+
+
+# One tick, noting every arm that is out. A short reach shows as an arm phase, or as a claw that is not long.
+func _watched(cmd: PlayerCommand) -> void:
+	await _step(cmd)
+	var climber := _player.wall_climber
+	_arms_most = maxi(_arms_most, int(climber.claw_out(0)) + int(climber.claw_out(1)))
+	_shorts += int(_player.arm_phase != Player.ArmPhase.NONE or _claw() != &"idle" and not climber.is_long_reach())
+
+
+# Presses the key and keeps it down until the long claw has pulled the body home. False if it never does.
+func _hold_home(cmd: PlayerCommand, limit: int) -> bool:
+	var landings := _player.wall_climber.long_landings
+	cmd.grab = true
+	cmd.grab_pressed = true
+	for _i in range(limit):
+		await _watched(cmd)
+		cmd.grab_pressed = false
+		if _player.wall_climber.long_landings > landings:
+			return true
+	return false
+
+
+# The owner's bug: arrived by the long claw, the next hold must be a long reach again, near or far.
+func _test_hold_again() -> void:
+	_open_street()
+	_street.append(_box("Long west wall", LONG_AT + Vector3(-2, 6, 0), Vector3(2, 12, 12)))
+	await _place(LONG_AT + Vector3(10, 0.04, 0), 10)
+	_arms_most = 0
+	_shorts = 0
+	var cooldown := roundi(Tuning.LONG_COOLDOWN / DELTA)
+	var home := 0
+	var sides := {}
+	# Rests of nothing, half the cooldown and all of it, at targets both within the normal reach and far off.
+	for round_index in range(10):
+		var near := round_index % 2 == 1
+		var to := Vector3(LONG_AT.x + 30.0 if round_index % 4 < 2 else LONG_AT.x - 1.0, 4.0, LONG_AT.z)
+		if near:
+			to = _player.global_position + Vector3(-7.0 * signf(_player.global_position.x - LONG_AT.x - 15.0), 0, 0)
+			to.y = 0.0
+		var cmd := _look_at(to)
+		cmd.grab = true # the key is still down from the last one
+		for _i in range(4):
+			await _watched(cmd)
+		cmd.grab = false
+		for _i in range([1, cooldown / 2, cooldown + 5][round_index % 3]):
+			await _watched(cmd)
+		if await _hold_home(_look_at(to), cooldown + 120):
+			home += 1
+		sides[_player.wall_climber._claw_next] = true
+	_expect(home == 10, "Hold, arrive, hold: ten long reaches in a row (%d)" % home)
+	_expect(_shorts == 0, "None of those holds makes a short reach (%d ticks of one)" % _shorts)
+	_expect(_arms_most == 1 and sides.size() == 2, "One arm at a time, in turns (%d at once)" % _arms_most)
+	# Still held after landing, nothing goes off by itself.
+	var cmd := _look_at(LONG_AT + Vector3(0, 0, 0))
+	cmd.grab = true
+	for _i in range(cooldown + 30):
+		await _watched(cmd)
+	_expect(_claw() == &"idle" and _shorts == 0, "A key still down from the last reach starts nothing")
+	_close_street()
+
+
+# From every kind of hold, at something the normal reach could take.
+func _test_hold_anywhere() -> void:
+	_open_street()
+	var wall := LONG_AT.x + 30.0
+	_box("Long deck low", LONG_AT + Vector3(20, 6.5, 0), Vector3(8, 1, 8)).add_to_group("hold_deck")
+	await get_tree().physics_frame
+	for from: String in ["the ground", "a run", "a wall", "under a deck", "the air", "a dash"]:
+		var at := LONG_AT + Vector3(23, 0.04, 0)
+		var target := Vector3(wall, 3.0, LONG_AT.z)
+		match from:
+			"a wall":
+				at = Vector3(wall - Tuning.WALL_STANDOFF, 3.0, LONG_AT.z)
+				target = LONG_AT + Vector3(24, 0, 0)
+			"under a deck":
+				at = LONG_AT + Vector3(20, 0.04, 0)
+			"the air":
+				at = LONG_AT + Vector3(24, 6, 0)
+			"a dash":
+				at = Vector3(wall - Tuning.WALL_STANDOFF, 3.0, LONG_AT.z + 5.0)
+				target = LONG_AT + Vector3(24, 0, 5)
+		await _place(at, 0 if from in ["the air", "a wall", "a dash"] else 5)
+		if from in ["a wall", "a dash"]:
+			await _grab(Vector3.RIGHT)
+		elif from == "under a deck":
+			await _aim_grab(at, LONG_AT + Vector3(20, 6, 0))
+		var ready := true
+		match from:
+			"a wall": ready = _player.mode == Player.Mode.WALL
+			"under a deck": ready = _hanging()
+		if from == "a dash":
+			var dash := _keys(Vector3.RIGHT, Vector2.LEFT)
+			dash.jump_pressed = true
+			await _step(dash)
+			ready = _player.mode == Player.Mode.TRANSFER
+		_arms_most = 0
+		_shorts = 0
+		var cmd := _look(target - _player.get_eye_position())
+		if from == "a run":
+			cmd.move = Vector2.UP
+		var home := await _hold_home(cmd, 120)
+		_expect(ready and home and _shorts == 0 and _arms_most == 1,
+			"From %s a hold is one long arm (home %s, %d short ticks, %d arms)" % [from, home, _shorts, _arms_most])
+	for deck in get_tree().get_nodes_in_group("hold_deck"):
+		deck.free()
+	_close_street()
+
+
+func _test_tap() -> void:
+	_open_street()
+	var climber := _player.wall_climber
+	var held := ceili(Tuning.LONG_REACH_HOLD / DELTA) - 1
+	for ticks: int in [1, held]:
+		# At a wall 7 m off: nothing until the key is up, then one arm there and the pull.
+		await _place(LONG_AT + Vector3(23, 0.04, 0), 10)
+		_arms_most = 0
+		_shorts = 0
+		var cmd := _look(Vector3(7, 1.5, 0))
+		cmd.grab = true
+		cmd.grab_pressed = true
+		for _i in range(ticks):
+			await _watched(cmd)
+			cmd.grab_pressed = false
+		var early := _shorts + _arms_most
+		cmd.grab = false
+		await _watched(cmd)
+		var out := _claw() == &"flying" and not climber.is_long_reach()
+		for _i in range(60):
+			await _watched(cmd)
+		_expect(early == 0 and out and _arms_most == 1 and _on_wall(Vector3.LEFT),
+			"A tap of %d ticks sends one arm when the key comes up (%d arms)" % [ticks, _arms_most])
+	# At nothing in reach: one arm to the normal length and home, with no long reach spent.
+	await _place(LONG_AT + Vector3(0, 0.04, 0), 10)
+	_arms_most = 0
+	var cmd := _look(Vector3(30, 4, 0))
+	cmd.grab_pressed = true
+	await _watched(cmd)
+	cmd.grab_pressed = false
+	var side := 0 if climber.claw_out(0) else 1
+	var farthest := 0.0
+	for _i in range(30):
+		farthest = maxf(farthest, climber.claw_tip(side).distance_to(_player.get_eye_position()))
+		await _watched(cmd)
+	_expect(_arms_most == 1 and absf(farthest - Tuning.TRANSFER_REACH) < 1.5 and _claw() == &"idle"
+		and is_equal_approx(climber.long_ready(), 1.0), "An empty tap goes out the normal length with one arm (%.1f m)" % farthest)
+	# Taps take turns as well.
+	cmd.grab_pressed = true
+	await _watched(cmd)
+	_expect(climber.claw_out(1 - side) and not climber.claw_out(side), "The next tap uses the other arm")
 	_close_street()
 
 
@@ -2112,19 +2287,19 @@ func _test_break() -> void:
 	_expect(_player.arm_phase == Player.ArmPhase.REACH, "Then the claws reach again")
 	_close_street()
 
-	# A short transfer moves both claws, and breaks the same way.
+	# A short transfer throws one claw, and breaks the same way.
 	await _place(Vector3(0.7, 1, 0))
 	await _grab(Vector3.LEFT)
 	cmd = _look_at(Vector3(4, 3.5, 0))
 	cmd.grab_pressed = true
 	await _step(cmd)
 	cmd.grab_pressed = false
-	var both := climber.claw_out(0) and climber.claw_out(1) and _claw() == &"flying"
+	var one := climber.claw_out(0) != climber.claw_out(1) and _claw() == &"flying"
 	while _player.arm_phase != Player.ArmPhase.PULL:
 		await _step(cmd)
 	await _step(cmd)
-	_expect(both and _claw() == &"reeling" and climber.claw_tip(0).distance_to(Vector3(4, 3.5, 0)) < 0.05,
-		"Both claws are out during a normal transfer")
+	_expect(one and _claw() == &"reeling" and climber.claw_tip(0 if climber.claw_out(0) else 1).distance_to(Vector3(4, 3.5, 0)) < 0.05,
+		"One claw is out during a normal transfer")
 	climber.break_reach(_player)
 	await _step(cmd)
 	_expect(_player.mode == Player.Mode.AIR and _player.arm_phase == Player.ArmPhase.NONE and _claw() == &"broken",

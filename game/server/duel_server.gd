@@ -30,8 +30,8 @@ const CLAW_BROKEN := 5
 # After a break its owner needs a moment to hear of it. From then until the lock ends the body may gain on the
 # spot the claw held only this fast, with this much to spare; a reel that goes on is refused like any wrong place.
 const CLAW_GRACE := 0.35
-const CLAW_CHASE_SPEED := 16.0
-const CLAW_CHASE_SLACK := 3.0
+const CLAW_CHASE_SPEED := 20.0
+const CLAW_CHASE_SLACK := 2.0
 
 enum Action { FIRE, RELOAD, VOTE, RIG, EQUIP }
 

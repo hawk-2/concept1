@@ -451,7 +451,7 @@ func _check_remote() -> void:
 	spy.observe_remote_transfer(player)
 	player.mode = Player.Mode.TRANSFER
 	player.wall_n = Vector3.ZERO
-	player.velocity = Vector3(18, 0, 0)
+	player.velocity = Vector3(Tuning.WALL_DASH_SPEED, 0, 0)
 	spy.observe_remote_transfer(player)
 	_check(spy.count(cue.DASH) == 1, "a remote dash is told from a leap")
 	var point := Vector3(5, 6, 7)

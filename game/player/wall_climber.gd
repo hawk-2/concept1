@@ -6,7 +6,6 @@ const ClawHits = preload("res://combat/claw_hits.gd")
 
 enum ClawPhase { IDLE, FLYING, LATCHED, REELING, RETRACTING, BROKEN }
 const CLAW_PHASES: Array[StringName] = [&"idle", &"flying", &"latched", &"reeling", &"retracting", &"broken"]
-const BOTH_CLAWS := 3
 
 # A shorter move onto a held face is made at once.
 const SNAP_DISTANCE := 0.1
@@ -51,7 +50,7 @@ const LEAD_ONTO := 0.5
 # Held keys keep their way through a corner until they change or the view turns further than this.
 const CARRY_VIEW := 0.9 # cosine
 # The swing round the lip of a deck: its time, and where the middle of the body ends above the underside.
-const SWING_TIME := 0.36
+const SWING_TIME := 0.288
 const SWING_RISE := 0.3
 # Bends the decay so its mean is exactly one, given the tuned peak and low.
 const PULL_CURVE := 3.0 - 6.0 * (1.0 - Tuning.CLIMB_PULL_LOW) / (Tuning.CLIMB_PULL_PEAK - Tuning.CLIMB_PULL_LOW)
@@ -156,15 +155,20 @@ var _lock_rid: RID # the face just left: walking into it holds it again only aft
 var _lock_normal: Vector3
 ## On a floor the claws hold, going at climbing speed. A remote copy never sets it: there, mode GROUND says it.
 var floor_climbing: bool
+# How strongly the arms pull, up to 1 (Tuning.CLIMB_HEAVE_START), and what the body runs out with.
+var _heave: float
+var _heave_keys: Vector2
+var _pace: float
+var _under_load: bool # moved by the arms on this tick
 var _drift: Vector3 # level speed kept in the air, zero when the keys rule alone
-# The claws away from the body, in a short transfer (both) or a long reach (one).
+# The one claw away from the body, in a short transfer or a long reach.
 var _claw_phase: int
 var _claw_sides: int # bit 0 left, bit 1 right
 var _claw_point: Vector3
 var _claw_long: bool
 var _claw_serial: int # one more for every reach
 var _claw_age: float # since the reach began
-var _claw_next := 1 # the side the next long reach uses
+var _claw_next := 1 # the side of the latest reach; they take turns
 var _claw_way: Vector3
 var _claw_left: float # metres the flying claw may still go
 var _claw_timer: float
@@ -173,10 +177,9 @@ var _claw_seen_point: Vector3 # remote copy: the newest place, blended towards
 var _reel: WallHit
 var _long_wait: float # until the next long reach
 var _reach_lock: float # after a break
-var _grab: bool # the short grab asked for this tick
+var _grab: bool # a tap has just ended: the short grab, this tick
 var _hold_time: float
-var _hold_spent := true # this press has had its reach
-var _empty_waiting: bool # a press that found nothing: an empty reach if let go, a long one if held
+var _pressing: bool # the key went down and has had no reach yet
 var long_landings: int # reels that ended in a hold, for the camera
 
 
@@ -234,13 +237,17 @@ func reset() -> void:
 	_long_wait = 0.0
 	_reach_lock = 0.0
 	_grab = false
-	_hold_spent = true
-	_empty_waiting = false
+	_pressing = false
+	_under_load = false
 	clear_marker()
 
 
 func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 	floor_climbing = false
+	if not _under_load:
+		_heave = 0.0
+		_pace = 0.0
+	_under_load = false
 	_reach_lock = maxf(0.0, _reach_lock - delta)
 	_long_wait = maxf(0.0, _long_wait - delta)
 	_recharge = maxf(0.0, _recharge - delta)
@@ -308,8 +315,7 @@ func _step_rig(player, cmd: PlayerCommand, delta: float) -> bool:
 			_attach(player, near)
 			_show_wall_context(player)
 			return true
-		if not _wait_for_hold(cmd):
-			return _begin_transfer(player, null, delta)
+		return _begin_transfer(player, null, delta)
 	var shown := aimed if aimed else near
 	if shown:
 		player.wall_ctx = "GRAB"
@@ -361,14 +367,15 @@ func _step_wall(player, cmd: PlayerCommand, delta: float) -> bool:
 			_begin_dash(player, side)
 			return _step_dash(player, delta)
 		jump = false
-	var target := _find_destination(player, true) if jump or grab else null
+	# With the reach key down a jump is only a jump: that key asks for the long claw.
+	var target := _find_destination(player, true) if grab or jump and not cmd.grab else null
 	if target:
 		return _begin_transfer(player, target, delta)
 	if jump:
 		_begin_launch(player)
 		# Ignore nearby faces on the departure tick. The next tick can auto-attach.
 		return _step_launch(player, delta, false)
-	if grab and _mantle_path.is_empty() and not _rounding_corner and not _wait_for_hold(cmd):
+	if grab and _mantle_path.is_empty() and not _rounding_corner:
 		return _begin_transfer(player, null, delta)
 	if not _mantle_path.is_empty():
 		_move_mantle(player, delta)
@@ -422,6 +429,10 @@ func _climb(player, input: Vector2, delta: float) -> bool:
 		_carry_way = Vector3.ZERO
 		_step_edge(player, input, delta)
 		return true
+	if input.is_zero_approx() and _pace > 0.0:
+		_run_out(player, delta)
+		return true
+	_load(input)
 	var carried := _carried(player, input)
 	if is_under(player.wall_n):
 		return _climb_under(player, input, carried, delta)
@@ -807,6 +818,8 @@ func _begin_swing(player, centers: Array, normal: Vector3, rid: RID) -> bool:
 
 # A heavy move: slow to start and to stop, the same whatever is held.
 func _move_swing(player, delta: float) -> void:
+	_under_load = true
+	_pace = 0.0
 	_swing_time = minf(_swing_time + delta, SWING_TIME)
 	var along := smoothstep(0.0, SWING_TIME, _swing_time) * _swing_length
 	var passed := 0.0
@@ -888,6 +901,8 @@ func _climb_distance(player, delta: float, moving: bool) -> float:
 	if not moving:
 		_pull_clock = period
 		return 0.0
+	_under_load = true
+	_heave = minf(1.0, maxf(_heave, Tuning.CLIMB_HEAVE_START) + (1.0 - Tuning.CLIMB_HEAVE_START) * delta / Tuning.CLIMB_HEAVE_RISE)
 	var distance := 0.0
 	# A lighter weapon runs the whole rhythm faster: the same reach per pull, more pulls a second.
 	var remaining := delta * _weapon_speed(player)
@@ -900,7 +915,43 @@ func _climb_distance(player, delta: float, moving: bool) -> float:
 		_pull_clock += step
 		distance += _pull_area(_pull_clock / period) - _pull_area(start)
 		remaining -= step
-	return distance * period * Tuning.CLIMB_SPEED
+	distance *= period * Tuning.CLIMB_SPEED * _heave
+	_pace = minf(distance / delta, Tuning.CLIMB_SPEED)
+	return distance
+
+
+# Keys turned back on themselves have to get the body going again.
+func _load(input: Vector2) -> void:
+	if input.dot(_heave_keys) < -0.2:
+		_heave = 0.0
+	_heave_keys = input
+
+
+# One tick less of what is left of the way after the keys were let go.
+func _brake(delta: float) -> float:
+	_pull_clock = Tuning.CLIMB_PULL_PERIOD
+	_heave = 0.0
+	_pace = maxf(0.0, _pace - Tuning.CLIMB_SPEED / Tuning.CLIMB_STOP_TIME * delta)
+	_under_load = _pace > 0.0
+	return _pace
+
+
+# On the face or underside held, and never off it: at its end the body simply stops.
+func _run_out(player, delta: float) -> void:
+	var start: Vector3 = player.global_position
+	var normal: Vector3 = player.wall_n
+	# On from the last tick; a body that was blocked has nothing to run out with.
+	var last: Vector3 = player.velocity.slide(normal)
+	var motion := last.normalized() * minf(_brake(delta), last.length()) * delta
+	var collision: KinematicCollision3D = player.move_and_collide(motion) if not motion.is_zero_approx() else null
+	var held: WallHit = _above(player, player.global_position) if is_under(normal) \
+		else _behind(player, player.global_position, _center_height(player), normal)
+	if held == null or held.normal.dot(normal) < 0.9999 or not _supports(player, held, normal):
+		player.move_and_collide(start - player.global_position)
+		_pace = 0.0
+	elif collision:
+		_pace = 0.0
+	player.velocity = (player.global_position - start) / delta
 
 
 # How much the held weapon speeds or slows climbing.
@@ -1203,6 +1254,8 @@ func _stands(player, feet: Vector3) -> bool:
 
 
 func _move_mantle(player, delta: float) -> void:
+	_under_load = true
+	_pace = 0.0
 	var start: Vector3 = player.global_position
 	var next := start.move_toward(_mantle_path[0], Tuning.CLIMB_SPEED * _weapon_speed(player) * delta)
 	var collision: KinematicCollision3D = player.move_and_collide(next - start)
@@ -1522,8 +1575,7 @@ func _release_wall(player) -> void:
 func _begin_transfer(player, target: WallHit, delta: float) -> bool:
 	if _claw_long:
 		_end_long() # the long claw is given up for this one
-	_hold_spent = true
-	_empty_waiting = false
+	_pressing = false
 	_drift = Vector3.ZERO
 	_destination = target
 	_transfer_origin_mode = player.mode
@@ -1546,7 +1598,8 @@ func _begin_transfer(player, target: WallHit, delta: float) -> bool:
 	player.arm_phase = player.ArmPhase.REACH
 	_transfer_time = Tuning.TRANSFER_ARM_TIME * eye.distance_to(player.arm_target) / Tuning.TRANSFER_REACH
 	_claw_span = maxf(_transfer_time, 0.001)
-	_open_claws(BOTH_CLAWS, false)
+	_claw_next = 1 - _claw_next
+	_open_claws(1 << _claw_next, false)
 	return _step_transfer(player, delta, true)
 
 
@@ -1879,6 +1932,8 @@ func _move_onto(player, hit: WallHit) -> void:
 
 
 func _move_glide(player, delta: float) -> void:
+	_under_load = true
+	_pace = 0.0
 	var start: Vector3 = player.global_position
 	var budget := Tuning.WALL_DASH_SPEED * delta
 	while budget > 0.0001 and not _glide.is_empty():
@@ -2046,8 +2101,19 @@ func foot_velocity(player, cmd: PlayerCommand, grounded: bool, delta: float) -> 
 				_pull_clock = Tuning.CLIMB_PULL_PERIOD
 				return _drift
 			floor_climbing = true
-			var moving := way.length() >= Tuning.WALL_INPUT_MIN
-			return way * _climb_distance(player, delta, moving) / delta
+			if way.length() >= Tuning.WALL_INPUT_MIN:
+				_load(cmd.move)
+				return way * _climb_distance(player, delta, true) / delta
+			if _pace > 0.0:
+				# Running out, but never over a lip.
+				var last := Vector3(player.velocity.x, 0.0, player.velocity.z)
+				var on := last.normalized() * minf(_brake(delta), last.length())
+				var next: Vector3 = player.global_position + on * delta
+				if not _ray(player, next + Vector3.UP * 0.3, next + Vector3.DOWN * 0.5).is_empty():
+					return on
+				_pace = 0.0
+			_climb_distance(player, delta, false)
+			return Vector3.ZERO
 		return way * (Tuning.CLIMBER_CROUCH_SPEED if player.crouched else Tuning.CLIMBER_FOOT_SPEED) * scale
 	var steer := way * Tuning.CLIMBER_FOOT_SPEED * scale
 	if _drift.is_zero_approx():
@@ -2120,40 +2186,26 @@ func _open_claws(sides: int, long: bool) -> void:
 	_claw_age = 0.0
 
 
-# A press grabs at once where the normal reach finds something. Where it finds nothing it waits: let go early
-# it is an empty reach, held on it becomes the long one.
+# One key, two reaches. Held, it is always the long claw; let go before LONG_REACH_HOLD it was a tap, the short
+# grab. Nothing goes out until it is known which. A hold that comes too early (the claw still recharging, a dash
+# still under way) goes off as soon as it can, and let go before that it does nothing.
 func _read_grab(player, cmd: PlayerCommand, delta: float) -> void:
 	_grab = false
-	if _reach_lock > 0.0:
-		_hold_spent = true
-		_empty_waiting = false
-		return
-	if cmd.grab_pressed and not _claw_long:
-		_grab = true
+	if cmd.grab_pressed:
+		_pressing = true
 		_hold_time = 0.0
-		_hold_spent = false
-		_empty_waiting = false
+	if not _pressing:
+		return
+	var tapped := _hold_time < Tuning.LONG_REACH_HOLD - PHASE_EPSILON
 	if not cmd.grab:
-		_hold_spent = true
-		if _empty_waiting:
-			_empty_waiting = false
-			_grab = true # let go early
+		_pressing = false
+		_grab = tapped and _claw_phase == ClawPhase.IDLE and is_zero_approx(_reach_lock)
 		return
 	_hold_time += delta
-	if _hold_spent or _hold_time < Tuning.LONG_REACH_HOLD - PHASE_EPSILON or _claw_phase != ClawPhase.IDLE:
-		return
-	# A press just before the claw is ready still counts; an earlier one does not go off by itself later.
-	if _long_wait > 0.0:
-		_hold_spent = _long_wait > Tuning.LONG_REACH_HOLD
-	elif player.mode != player.Mode.TRANSFER:
-		_empty_waiting = false
-		_hold_spent = true
+	if _hold_time >= Tuning.LONG_REACH_HOLD - PHASE_EPSILON and _claw_phase == ClawPhase.IDLE \
+			and _long_wait <= PHASE_EPSILON and _reach_lock <= PHASE_EPSILON and player.mode != player.Mode.TRANSFER:
+		_pressing = false
 		_fire_long(player)
-
-
-func _wait_for_hold(cmd: PlayerCommand) -> bool:
-	_empty_waiting = cmd.grab and not _hold_spent and _long_wait <= Tuning.LONG_REACH_HOLD
-	return _empty_waiting
 
 
 func _fire_long(player) -> void:
@@ -2317,8 +2369,7 @@ func _end_long() -> void:
 ## nothing reaches again for CLAW_LOCK seconds. The server decides this; the owner must obey it.
 func break_reach(player) -> void:
 	_reach_lock = Tuning.CLAW_LOCK
-	_hold_spent = true
-	_empty_waiting = false
+	_pressing = false
 	_long_wait = maxf(_long_wait, Tuning.CLAW_LOCK)
 	if _claw_phase == ClawPhase.IDLE or _claw_phase == ClawPhase.BROKEN:
 		return
@@ -2352,7 +2403,7 @@ func _follow_short_claws(player, delta: float) -> void:
 	if _claw_long or _claw_phase == ClawPhase.IDLE:
 		return
 	_claw_age += delta
-	var home := (_shoulder(player, 0) + _shoulder(player, 1)) * 0.5
+	var home := _shoulder(player, _claw_next)
 	match player.arm_phase:
 		player.ArmPhase.REACH:
 			_claw_point = (player.arm_target as Vector3).lerp(home, clampf(_transfer_time / _claw_span, 0.0, 1.0))
