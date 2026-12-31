@@ -1,12 +1,14 @@
 extends Node
-## A practice match played through the normal inputs: wall transfers, a dash and a reach at the sky.
-## The arms must follow the phases movement publishes, from the reach to the settled claws.
+## A practice match played through the normal inputs: taps from wall to wall, a held long reach and a tap at the sky.
+## One arm goes out. As drawn it must be at the target by the bite and stay there until the body hangs from it,
+## while the other keeps near the body.
 
 const Main := preload("res://main.tscn")
 const Player := preload("res://player/player.gd")
 const Solver := preload("res://player/climber_arms/arm_solver.gd")
 const Rig := preload("res://player/climber_arms/arm_rig.gd")
 const Tuning := preload("res://core/tuning.gd")
+const Claw := preload("res://player/climber_arms/arm_claw.gd")
 
 const CLOSE := 0.03
 
@@ -17,16 +19,22 @@ var _pace := 5.0
 var _late: Node
 var _fails := 0
 var _plants := 0 # claw_planted signals so far
-# The transfer being watched.
-var _phase := 0
+# The reach being watched.
+var _side := -1 # of the claw that is out
+var _long := false
+var _phase := &"idle"
 var _target := Vector3.ZERO
 var _before := 0 # plants when the reach began
-var _short: Array[float] = [INF, INF] # each claw's nearest tip to the target, on the last reach tick
-var _bit: Array[Vector3] = [] # the wrists at the bite
-var _moved := 0.0 # how far a claw shifted during the pull and settle
+var _short := INF # the drawn claw to the target on the last tick of its flight
+var _bit := Vector3.INF # the drawn claw at the bite
+var _moved := 0.0 # how far it shifted during the pull and settle
+var _others := 0.0 # the longest the other arm was meanwhile
 var _back := -1 # ticks since a reach that found nothing
+var _sides := {}
 var _bites := 0
+var _longs := 0
 var _misses := 0
+var _pose := Solver.Arm.new()
 
 
 func _ready() -> void:
@@ -51,6 +59,8 @@ func _ready() -> void:
 	_player.look_without_capture = true
 	await _climb_script()
 	_check(_bites >= 2, "the script made transfers that bit (%d)" % _bites)
+	_check(_longs == 1, "the held key made one long reach (%d)" % _longs)
+	_check(_sides.size() == 2, "the arms take turns")
 	_check(_misses >= 1, "the script made a reach that found nothing (%d)" % _misses)
 	print("LIVE climber arms: %d failures" % _fails)
 	Net.leave()
@@ -83,6 +93,11 @@ func _climb_script() -> void:
 	await _wait(0.8)
 	await _tap(&"grab")
 	await _wait(3.0)
+	# Back over the street on the long claw, with the key held down.
+	_face(Vector3(-1.0, 0.15, 0.0))
+	await _wait(1.6)
+	await _hold({&"grab": 1.0}, 2.0)
+	await _wait(0.5)
 	# Straight up from the wall: nothing to reach.
 	_face(Vector3(0.1, 1.0, 0.0))
 	await _wait(0.8)
@@ -138,70 +153,84 @@ func measure() -> void:
 	if driver._tick < 0:
 		return
 	var arms: Array = driver._solver.arms
-	var phase: int = _player.arm_phase
+	var climber := _player.wall_climber
+	_check(not (climber.claw_out(0) and climber.claw_out(1)), "never both arms at once")
 	if _back >= 0:
 		_back += 1
 		# One tick past the snap back, neither forearm may still be drawn out.
 		if _back > ceili(Tuning.TRANSFER_SNAP_BACK_TIME * 60.0) + 1:
-			for arm: Solver.Arm in arms:
-				var length := arm.shoulder.distance_to(arm.wrist)
-				_check(not arm.visible or length <= Solver.REACH + CLOSE,
-					"an arm is back after a reach at nothing (%.2f m out)" % length)
+			for i in 2:
+				_check(not driver._view.claws[i].out and _length(arms[i]) <= Solver.REACH + CLOSE,
+					"an arm is back after a reach at nothing (%.2f m out)" % _length(arms[i]))
 			_back = -1
-	if phase == Player.ArmPhase.REACH:
-		if _phase != phase:
-			_before = _plants
-		_target = _player.arm_target
-		for i in 2:
-			_short[i] = INF
-			for tip in _tips(arms[i]):
-				_short[i] = minf(_short[i], tip.distance_to(_drawn(_target, arms[i].normal)))
-	elif _phase == Player.ArmPhase.REACH:
-		for i in 2:
-			_check(_short[i] < CLOSE, "claw %d reaches arm_target by the last reach tick (%.1f cm short)" % [i, _short[i] * 100.0])
-		if phase == Player.ArmPhase.NONE:
-			_misses += 1
-			_back = 0
-			_check(_plants == _before, "a reach at nothing plants nothing")
-	if phase == Player.ArmPhase.BITE and _phase != phase:
-		_bites += 1
+	var side := 0 if climber.claw_out(0) else (1 if climber.claw_out(1) else -1)
+	var phase: StringName = climber.claw_phase(side) if side >= 0 else &"idle"
+	if side >= 0 and _side < 0:
+		_side = side
+		_long = climber.is_long_reach()
+		_sides[side] = true
+		_before = _plants
+		_bit = Vector3.INF
 		_moved = 0.0
-		_bit = [arms[0].wrist, arms[1].wrist]
-		for i in 2:
-			var off := INF
-			var away := INF
-			for tip in _tips(arms[i]):
-				off = minf(off, _off(tip, arms[i].normal))
-				away = minf(away, tip.distance_to(_target))
-			_check(off < CLOSE and away < 0.6, "claw %d is on the far wall in the bite (%.1f cm off it)" % [i, off * 100.0])
-	if phase >= Player.ArmPhase.PULL:
-		for i in _bit.size():
-			_moved = maxf(_moved, arms[i].wrist.distance_to(_bit[i]))
-	if phase == Player.ArmPhase.NONE and _phase >= Player.ArmPhase.BITE:
-		_check(_plants - _before == 1, "claw_planted fired once for the bite (%d)" % (_plants - _before))
-		_check(_moved < 0.001, "the claws stay fixed in pull and settle (moved %.1f mm)" % (_moved * 1000.0))
-		print("LIVE transfer %d: short %.1f / %.1f cm, claws moved %.1f mm" % [_bites, _short[0] * 100.0, _short[1] * 100.0, _moved * 1000.0])
-		_bit = []
+		_others = 0.0
+	if side >= 0:
+		_check(side == _side, "the arm that went out is the one that holds")
+		_others = maxf(_others, _length(arms[1 - side]))
+		var front := _front(driver, side)
+		var claw: Claw = driver._view.claws[side]
+		if phase == &"flying":
+			_target = climber.claw_tip(side) if _long else _player.arm_target
+			_short = front.distance_to(_target)
+		elif phase == &"latched" and _phase == &"flying":
+			_bites += 1
+			_longs += int(_long)
+			_bit = front
+			_target = climber.claw_tip(side)
+			_check(_short < CLOSE, "the claw reaches its target by the last tick of its flight (%.1f cm short)" % (_short * 100.0))
+			var off := _off(front, claw.surface)
+			_check(off < CLOSE and front.distance_to(_target) < 0.6,
+				"the claw is on the far wall in the bite (%.1f cm off it, %.1f cm beside)" % [off * 100.0, front.distance_to(_target) * 100.0])
+			_check(_plants - _before >= 1, "claw_planted fired for the bite")
+		elif phase == &"latched" or phase == &"reeling":
+			_moved = maxf(_moved, front.distance_to(_bit))
+			# And on the meshes: the last frame drew it there too.
+			var seen: Solver.Arm = driver._drawn[side]
+			if phase == &"reeling" and _phase == phase:
+				_check(_worn(seen, claw).distance_to(_bit) < CLOSE, "the drawn arm holds the wall during the pull (%.1f cm off)" % (_worn(seen, claw).distance_to(_bit) * 100.0))
+		elif phase == &"retracting" and _phase == &"flying":
+			_misses += 1
+			_check(_plants == _before, "a reach at nothing plants nothing")
+			_check(_short < CLOSE, "an empty tap goes out the whole way (%.1f cm short)" % (_short * 100.0))
+	elif _side >= 0:
+		if _bit.is_finite():
+			_check(_moved < 0.001, "the claw stays fixed in pull and settle (moved %.1f mm)" % (_moved * 1000.0))
+			_check(_others < Solver.REACH + CLOSE, "the other arm stays by the body (%.2f m)" % _others)
+			# The body hangs from that claw: no jump to another hold. A swing to a better one may just be lifting off.
+			var slack := 0.2 if arms[_side].state == Solver.State.SWINGING else CLOSE
+			var hold: Vector3 = arms[_side].wrist - arms[_side].normal * Claw.CLOSED_REACH
+			_check(_player.mode != Player.Mode.WALL or hold.distance_to(_bit) < slack,
+				"the claw keeps its hold when the body is there (%.1f cm away)" % (hold.distance_to(_bit) * 100.0))
+			print("LIVE %s %d, arm %d: %.1f cm short, moved %.1f mm, other arm %.2f m" % ["long reach" if _long else "transfer", _bites, _side, _short * 100.0, _moved * 1000.0, _others])
+		else:
+			_back = 0
+		_side = -1
 	_phase = phase
 
 
-# Where the solver puts the three toe tips.
-func _tips(arm: Solver.Arm) -> PackedVector3Array:
-	var tips := PackedVector3Array()
-	for j in 3:
-		var offset := Solver.claw_offset(arm.normal, j, Solver.TIP_RADIUS, arm.roll)
-		tips.append(Rig.prong(arm.wrist, arm.normal, offset, arm.drops[j], arm.knees[j])[2])
-	return tips
+func _length(arm: Solver.Arm) -> float:
+	return arm.shoulder.distance_to(arm.wrist) if arm.visible else 0.0
 
 
-# The point drawn under a target on a wall: itself, or set back where the face is recessed.
-func _drawn(point: Vector3, normal: Vector3) -> Vector3:
-	var space := _player.get_world_3d().direct_space_state
-	var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(point + normal * 0.5, point - normal * 0.5, Tuning.LEVEL_MASK))
-	if hit.is_empty() or not (hit.collider as Object).has_meta(Solver.SKIN):
-		return point
-	var drawn: Dictionary = (hit.collider.get_meta(Solver.SKIN) as TriangleMesh).intersect_segment(point + normal * 0.3, point - normal)
-	return point if drawn.is_empty() else drawn.position
+# The front of the thrown claw, posed as the view poses it, at the end of this tick.
+func _front(driver: Node, side: int) -> Vector3:
+	var claw: Claw = driver._view.claws[side]
+	claw.blend(1.0)
+	claw.pose(_pose, driver._claw_root(side), _player.global_basis, side, 0.0)
+	return _worn(_pose, claw)
+
+
+func _worn(arm: Solver.Arm, claw: Claw) -> Vector3:
+	return arm.wrist - arm.normal * lerpf(Claw.CLOSED_REACH, Claw.OPEN_REACH, claw.open)
 
 
 # How far this point is from the surface drawn under it.

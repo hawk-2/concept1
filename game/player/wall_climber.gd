@@ -52,6 +52,12 @@ const CARRY_VIEW := 0.9 # cosine
 # The swing round the lip of a deck: its time, and where the middle of the body ends above the underside.
 const SWING_TIME := 0.288
 const SWING_RISE := 0.3
+# A reel that something stops looks for a way round: how far to the side, and how many times.
+const ROUND_STEPS: Array[float] = [0.4, 0.8, 1.4, 2.2, 3.2, 4.5]
+const ROUND_WAYS := 8
+const ROUND_LIMIT := 6
+# Where the body may rest beside a latched spot that it cannot reach squarely.
+const BESIDE_STEPS: Array[float] = [0.4, 0.8, 1.2]
 # Bends the decay so its mean is exactly one, given the tuned peak and low.
 const PULL_CURVE := 3.0 - 6.0 * (1.0 - Tuning.CLIMB_PULL_LOW) / (Tuning.CLIMB_PULL_PEAK - Tuning.CLIMB_PULL_LOW)
 
@@ -175,11 +181,18 @@ var _claw_timer: float
 var _claw_span: float # how long the short reach takes
 var _claw_seen_point: Vector3 # remote copy: the newest place, blended towards
 var _reel: WallHit
-var _long_wait: float # until the next long reach
+var _reel_crouched: bool # the height the place at its end was worked out for
+var _reel_time: float
+var _reel_by: Vector3 # a spot to pass first, on the way round something
+var _reel_rounds: int # ways round taken so far
+var _blocker: WallHit # the climbable face the reel last ran into
 var _reach_lock: float # after a break
 var _grab: bool # a tap has just ended: the short grab, this tick
 var _hold_time: float
 var _pressing: bool # the key went down and has had no reach yet
+var _key_down: bool # on the last tick
+var _cancel: bool # a tap has just called the long claw off
+var _tap_waits: bool # a tap made while the claw was still coming home
 var long_landings: int # reels that ended in a hold, for the camera
 
 
@@ -234,10 +247,13 @@ func reset() -> void:
 	_claw_long = false
 	_claw_next = 1
 	_reel = null
-	_long_wait = 0.0
+	_blocker = null
 	_reach_lock = 0.0
 	_grab = false
 	_pressing = false
+	_key_down = false
+	_cancel = false
+	_tap_waits = false
 	_under_load = false
 	clear_marker()
 
@@ -249,7 +265,6 @@ func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 		_pace = 0.0
 	_under_load = false
 	_reach_lock = maxf(0.0, _reach_lock - delta)
-	_long_wait = maxf(0.0, _long_wait - delta)
 	_recharge = maxf(0.0, _recharge - delta)
 	_auto_lock = maxf(0.0, _auto_lock - delta)
 	_departure_guard = maxf(0.0, _departure_guard - delta)
@@ -367,8 +382,8 @@ func _step_wall(player, cmd: PlayerCommand, delta: float) -> bool:
 			_begin_dash(player, side)
 			return _step_dash(player, delta)
 		jump = false
-	# With the reach key down a jump is only a jump: that key asks for the long claw.
-	var target := _find_destination(player, true) if grab or jump and not cmd.grab else null
+	# With the reach key down, or the long claw out, a jump is only a jump.
+	var target := _find_destination(player, true) if grab or jump and not cmd.grab and not _claw_long else null
 	if target:
 		return _begin_transfer(player, target, delta)
 	if jump:
@@ -1478,12 +1493,7 @@ func _under_destination(player, seen: Dictionary) -> WallHit:
 	var from: Transform3D = player.global_transform
 	if player.is_on_floor():
 		from.origin.y += Tuning.WALL_CLEARANCE
-	var feet := Vector3(hit.point.x, _hang_height(player, hit.point.y), hit.point.z)
-	for way: Vector3 in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD]:
-		var center := feet + Vector3.UP * _center_height(player)
-		var near := _wall_ray(player, center, center + way * Tuning.WALL_STANDOFF)
-		if near:
-			feet -= way * (Tuning.WALL_STANDOFF - center.distance_to(near.point))
+	var feet := _clear_of_walls(player, Vector3(hit.point.x, _hang_height(player, hit.point.y), hit.point.z))
 	if _above(player, feet) == null or not _stands(player, feet) or player.test_move(from, feet - from.origin):
 		return null
 	hit.feet = feet
@@ -1575,7 +1585,6 @@ func _release_wall(player) -> void:
 func _begin_transfer(player, target: WallHit, delta: float) -> bool:
 	if _claw_long:
 		_end_long() # the long claw is given up for this one
-	_pressing = false
 	_drift = Vector3.ZERO
 	_destination = target
 	_transfer_origin_mode = player.mode
@@ -2164,9 +2173,9 @@ func is_long_reach() -> bool:
 	return _claw_long and _claw_phase != ClawPhase.IDLE
 
 
-## 0 to 1; a held key fires the long reach at 1.
+## 0 to 1; below 1 only while a broken claw keeps both reaches locked.
 func long_ready() -> float:
-	return 1.0 - maxf(_long_wait / Tuning.LONG_COOLDOWN, _reach_lock / Tuning.CLAW_LOCK)
+	return 1.0 - _reach_lock / Tuning.CLAW_LOCK
 
 
 ## Seconds until a broken reach lets the claws out again.
@@ -2187,23 +2196,37 @@ func _open_claws(sides: int, long: bool) -> void:
 
 
 # One key, two reaches. Held, it is always the long claw; let go before LONG_REACH_HOLD it was a tap, the short
-# grab. Nothing goes out until it is known which. A hold that comes too early (the claw still recharging, a dash
-# still under way) goes off as soon as it can, and let go before that it does nothing.
+# grab. Nothing goes out until it is known which. A hold made while a claw is out goes off the moment it is home,
+# and so does one whose claw came back with nothing; a hold that has brought the body somewhere is spent.
+# While the long claw pulls, a tap lets go of it, and nothing else the player does will.
 func _read_grab(player, cmd: PlayerCommand, delta: float) -> void:
 	_grab = false
-	if cmd.grab_pressed:
+	_cancel = false
+	# A key that went down unseen, in a menu or before a respawn, is a press too.
+	if cmd.grab_pressed or cmd.grab and not _key_down:
 		_pressing = true
 		_hold_time = 0.0
+		_tap_waits = false
+	_key_down = cmd.grab
+	var home := _claw_phase == ClawPhase.IDLE
+	if _tap_waits and home:
+		_tap_waits = false
+		_grab = true
 	if not _pressing:
 		return
-	var tapped := _hold_time < Tuning.LONG_REACH_HOLD - PHASE_EPSILON
 	if not cmd.grab:
 		_pressing = false
-		_grab = tapped and _claw_phase == ClawPhase.IDLE and is_zero_approx(_reach_lock)
+		if _hold_time >= Tuning.LONG_REACH_HOLD - PHASE_EPSILON or _reach_lock > PHASE_EPSILON:
+			return
+		if home:
+			_grab = true
+		elif _claw_long and (_claw_phase == ClawPhase.LATCHED or _claw_phase == ClawPhase.REELING):
+			_cancel = true
+		elif _claw_long and _claw_phase == ClawPhase.RETRACTING:
+			_tap_waits = true
 		return
 	_hold_time += delta
-	if _hold_time >= Tuning.LONG_REACH_HOLD - PHASE_EPSILON and _claw_phase == ClawPhase.IDLE \
-			and _long_wait <= PHASE_EPSILON and _reach_lock <= PHASE_EPSILON and player.mode != player.Mode.TRANSFER:
+	if _hold_time >= Tuning.LONG_REACH_HOLD - PHASE_EPSILON and home and _reach_lock <= PHASE_EPSILON:
 		_pressing = false
 		_fire_long(player)
 
@@ -2230,16 +2253,18 @@ func _step_long(player, cmd: PlayerCommand, delta: float) -> bool:
 				_fly_claw(player, delta)
 			else:
 				_claw_phase = ClawPhase.RETRACTING
+			if _claw_phase == ClawPhase.RETRACTING:
+				_pressing = _key_down # a miss: the hold still wants its reach
 		ClawPhase.LATCHED:
 			_claw_timer -= delta
-			if not cmd.grab or not is_instance_valid(_reel.collider):
+			if _cancel or not is_instance_valid(_reel.collider):
 				_claw_phase = ClawPhase.RETRACTING
-			elif _claw_timer <= PHASE_EPSILON and player.arm_phase == player.ArmPhase.NONE:
+			elif _claw_timer <= PHASE_EPSILON:
 				_begin_reel(player)
 				_step_reel(player, delta)
 				return true
 		ClawPhase.REELING:
-			if not cmd.grab or cmd.jump_pressed or not is_instance_valid(_reel.collider):
+			if _cancel or not is_instance_valid(_reel.collider):
 				_let_go(player, delta)
 			else:
 				_step_reel(player, delta)
@@ -2264,35 +2289,85 @@ func _fly_claw(player, delta: float) -> void:
 			_claw_phase = ClawPhase.RETRACTING
 		return
 	_claw_point = hit["position"]
-	if not _claws_hold(hit):
+	_reel = WallHit.new(hit["position"], hit["normal"], hit["rid"], hit["collider"]) if _claws_hold(hit) else null
+	# Only where the body can hold as well: a claw that bites always ends in a hold.
+	if _reel == null or not _reel_feet(player, _reel):
+		_reel = null
 		_claw_phase = ClawPhase.RETRACTING
 		return
-	_reel = WallHit.new(hit["position"], hit["normal"], hit["rid"], hit["collider"])
 	_claw_phase = ClawPhase.LATCHED
 	_claw_timer = Tuning.LONG_BITE_TIME
 
 
-# Where the feet go to hold the latched spot. The way there is not checked: the reel slides past what it meets.
-func _reel_feet(player, hit: WallHit) -> Vector3:
-	if is_under(hit.normal):
-		return Vector3(hit.point.x, _hang_height(player, hit.point.y), hit.point.z)
+# Works out where the feet go to hold the latched spot, there or just beside it. False when no body fits.
+# The way there is not checked: the reel slides past or goes round what it meets.
+func _reel_feet(player, hit: WallHit) -> bool:
+	_reel_crouched = player.crouched
+	var under := is_under(hit.normal)
+	if under and _under_hit({"collider": hit.collider, "normal": hit.normal, "position": hit.point, "rid": hit.rid}) == null:
+		return false
+	var level := _is_floor(hit)
+	if not under and not level and not _is_wall(hit.collider, hit.point, hit.normal):
+		return false
+	var face := _face(hit) if absf(hit.normal.y) <= 0.01 else null
+	var base := Vector3(hit.point.x, _hang_height(player, hit.point.y), hit.point.z) if under \
+		else hit.point + Vector3.UP * (Tuning.WALL_CLEARANCE + Tuning.BODY_RADIUS * (1.0 / hit.normal.y - 1.0)) if level \
+		else _fit_on_face(_target_feet(player, hit), face)
+	hit.feet = _clear_of_walls(player, base) if under else base
+	if _holds_at(player, hit):
+		return true
+	# Beside it: along the wall and up or down, or, on a floor and an underside, first of all towards the body.
+	var toward := _horizontal(player.global_position - base)
+	if toward.is_zero_approx():
+		toward = Vector3.FORWARD
+	var across := Vector3.UP.cross(hit.normal).normalized()
+	for step: float in BESIDE_STEPS:
+		for i in range(ROUND_WAYS):
+			var turn := TAU * i / ROUND_WAYS
+			var way := toward.rotated(Vector3.UP, turn) if under or level \
+				else hit.normal.cross(across).normalized() * cos(turn) + across * sin(turn)
+			hit.feet = _fit_on_face(base + way * step, face)
+			if level:
+				# Over a slope the feet follow it.
+				hit.feet.y -= (way * step).dot(hit.normal) / hit.normal.y
+			if _holds_at(player, hit):
+				return true
+	return false
+
+
+# Whether a body with its feet at hit.feet has room there and is held by the face that was hit, or one like it.
+func _holds_at(player, hit: WallHit) -> bool:
+	if not _stands(player, hit.feet):
+		return false
 	if _is_floor(hit):
-		var feet := hit.point + Vector3.UP * (Tuning.WALL_CLEARANCE + Tuning.BODY_RADIUS * (1.0 / hit.normal.y - 1.0))
-		if not _stands(player, feet):
-			feet += _horizontal(player.global_position - feet) * (Tuning.BODY_RADIUS + Tuning.WALL_CLEARANCE)
-		return feet
-	if absf(hit.normal.y) <= Tuning.WALL_MAX_NORMAL_Y:
-		return _fit_on_face(_target_feet(player, hit), _face(hit) if absf(hit.normal.y) <= 0.01 else null)
-	return hit.point + hit.normal * (_center_height(player) + 0.1) - Vector3.UP * _center_height(player)
+		var below := _ray(player, hit.feet + Vector3.UP * 0.3, hit.feet + Vector3.DOWN * 0.5)
+		return not below.is_empty() and _claws_hold(below) and (below["normal"] as Vector3).dot(hit.normal) > 0.99
+	return _reach_wall(player, Transform3D(player.global_basis, hit.feet), hit.normal) != null
+
+
+# Hanging feet moved out to the usual standoff from the walls beside them.
+func _clear_of_walls(player, feet: Vector3) -> Vector3:
+	for way: Vector3 in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD]:
+		var center := feet + Vector3.UP * _center_height(player)
+		var near := _wall_ray(player, center, center + way * Tuning.WALL_STANDOFF)
+		if near:
+			feet -= way * (Tuning.WALL_STANDOFF - center.distance_to(near.point))
+	return feet
 
 
 func _begin_reel(player) -> void:
-	_reel.feet = _reel_feet(player, _reel)
+	if player.crouched != _reel_crouched:
+		_reel_feet(player, _reel)
 	_pull_speed = clampf(player.velocity.dot((_reel.feet - player.global_position).normalized()), 0.0, Tuning.LONG_REEL_SPEED)
+	settle_speed = _pull_speed
 	_release_wall(player)
 	_under_way = Vector3.ZERO
 	_drift = Vector3.ZERO
 	_stuck_ticks = 0
+	_reel_time = 0.0
+	_reel_rounds = 0
+	_reel_by = Vector3.INF
+	_blocker = null
 	if player.is_on_floor():
 		player.move_and_collide(Vector3.UP * Tuning.WALL_CLEARANCE)
 	player.mode = player.Mode.TRANSFER
@@ -2302,38 +2377,89 @@ func _begin_reel(player) -> void:
 func _step_reel(player, delta: float) -> void:
 	player.wall_ctx = ""
 	clear_marker()
+	if player.crouched != _reel_crouched:
+		_reel_feet(player, _reel)
+	_reel_time += delta
 	var start: Vector3 = player.global_position
-	var speed := move_toward(_pull_speed, Tuning.LONG_REEL_SPEED, Tuning.LONG_REEL_ACCELERATION * delta)
-	var next := start.move_toward(_reel.feet, (_pull_speed + speed) * 0.5 * delta)
+	var goal := _reel.feet if _reel_by == Vector3.INF else _reel_by
+	var left := start.distance_to(_reel.feet)
+	var limit := lerpf(Tuning.LONG_CLAMP_SPEED, Tuning.LONG_REEL_SPEED, minf(left / Tuning.LONG_CLAMP_DISTANCE, 1.0))
+	var speed := minf(move_toward(_pull_speed, Tuning.LONG_REEL_SPEED, Tuning.LONG_REEL_ACCELERATION * delta), limit)
+	var next := start.move_toward(goal, minf((_pull_speed + speed) * 0.5, limit) * delta)
 	_pull_speed = speed
+	settle_speed = maxf(settle_speed, speed)
 	var collision: KinematicCollision3D = player.move_and_collide(next - start)
 	if collision:
+		_blocker = _collision_wall(collision)
 		player.move_and_collide(collision.get_remainder().slide(collision.get_normal()))
-		var headway: float = start.distance_to(_reel.feet) - player.global_position.distance_to(_reel.feet)
-		_stuck_ticks = _stuck_ticks + 1 if headway < 0.02 else 0
+		var headway: float = start.distance_to(goal) - player.global_position.distance_to(goal)
+		_stuck_ticks = _stuck_ticks + 1 if headway < start.distance_to(next) * 0.25 else 0
+	else:
+		_stuck_ticks = 0
 	player.velocity = (player.global_position - start) / delta
-	if player.global_position.distance_to(_reel.feet) < 0.01 or _stuck_ticks >= 3:
+	if _reel_by != Vector3.INF and player.global_position.distance_to(_reel_by) < 0.01:
+		_reel_by = Vector3.INF
+	elif player.global_position.distance_to(_reel.feet) < 0.01 or _reel_time > Tuning.LONG_REEL_LIMIT:
+		_finish_reel(player, delta)
+	elif _stuck_ticks >= 2 and not _find_way_round(player):
 		_finish_reel(player, delta)
 
 
-# At the end of the reel, or stopped by something: hold the spot, or the nearest hold, or fall.
+# The pull runs into something: the nearest spot to the side from which the rest of the way is clear, else the
+# one from which the pull gets furthest.
+func _find_way_round(player) -> bool:
+	_stuck_ticks = 0
+	_reel_rounds += 1
+	if _reel_rounds > ROUND_LIMIT:
+		return false
+	var from: Transform3D = player.global_transform
+	var ahead := (_reel.feet - from.origin).normalized()
+	var best := _reel.feet.distance_to(from.origin) - 0.5
+	var found := false
+	var side := ahead.cross(Vector3.UP if absf(ahead.y) < 0.9 else Vector3.RIGHT).normalized()
+	for step: float in ROUND_STEPS:
+		for i in range(ROUND_WAYS):
+			var way := side.rotated(ahead, TAU * i / ROUND_WAYS) * step
+			if player.test_move(from, way):
+				continue
+			var pose := from
+			pose.origin += way
+			if not player.test_move(pose, _reel.feet - pose.origin, _test_collision):
+				_reel_by = pose.origin
+				return true
+			var short := _reel.feet.distance_to(pose.origin + _test_collision.get_travel())
+			if short < best:
+				best = short
+				found = true
+				_reel_by = pose.origin
+	return found
+
+
+# At the end of the reel it holds the spot. Stopped for good on the way, it holds what stopped it, or the nearest
+# hold, and only with none of them does it drop, without speed.
 func _finish_reel(player, delta: float) -> void:
 	var hit := _reel
+	var blocker := _blocker
 	var close: bool = player.global_position.distance_to(hit.feet) < 0.5
-	settle_speed = _pull_speed
-	long_landings += 1
 	_end_long()
 	if close and _is_floor(hit):
+		long_landings += 1
 		_land(player, delta)
 		return
-	var pose: Transform3D = player.global_transform
-	var held: WallHit = null
-	if close and (is_under(hit.normal) or absf(hit.normal.y) <= Tuning.WALL_MAX_NORMAL_Y):
-		held = _reach_wall(player, _moved(player, pose, hit.feet - pose.origin), hit.normal)
 	_departure_guard = 0.0
+	var held: WallHit = null
+	if close:
+		held = _reach_wall(player, _moved(player, player.global_transform, hit.feet - player.global_position), hit.normal)
+	if held == null and blocker and is_instance_valid(blocker.collider):
+		held = _settle(player, blocker)
 	if held == null:
 		held = _find_grab(player)
+	if held == null:
+		held = _above(player, player.global_position, Tuning.WALL_GRAB_REACH)
+		if held and not _hang_room(player, player.global_position, held):
+			held = null
 	if held:
+		long_landings += 1
 		_attach(player, held)
 		_show_wall_context(player)
 	else:
@@ -2341,16 +2467,12 @@ func _finish_reel(player, delta: float) -> void:
 		player.velocity = Vector3.ZERO
 
 
-# The key let go, or a jump: the body flies on with the speed it has.
+# A tap in the pull: the claw comes home and the body flies on with the speed it has.
 func _let_go(player, delta: float) -> void:
 	var speed: Vector3 = player.velocity
 	_leave_wall(player)
 	_claw_phase = ClawPhase.RETRACTING
 	_reel = null
-	_fly_on(player, speed, delta)
-
-
-func _fly_on(player, speed: Vector3, delta: float) -> void:
 	_drift = Vector3(speed.x, 0.0, speed.z)
 	player.velocity = speed + Vector3.DOWN * Tuning.GRAVITY * delta
 	player.move_and_slide()
@@ -2362,15 +2484,15 @@ func _end_long() -> void:
 	_claw_sides = 0
 	_claw_long = false
 	_reel = null
-	_long_wait = Tuning.LONG_COOLDOWN
+	_blocker = null
 
 
 ## The claws were shot enough: whatever they were doing ends, the body drops off with a share of its speed, and
 ## nothing reaches again for CLAW_LOCK seconds. The server decides this; the owner must obey it.
 func break_reach(player) -> void:
 	_reach_lock = Tuning.CLAW_LOCK
-	_pressing = false
-	_long_wait = maxf(_long_wait, Tuning.CLAW_LOCK)
+	_pressing = _key_down # still held when the lock ends, it reaches again
+	_tap_waits = false
 	if _claw_phase == ClawPhase.IDLE or _claw_phase == ClawPhase.BROKEN:
 		return
 	var speed: Vector3 = player.velocity * Tuning.CLAW_BREAK_KEEP
@@ -2393,9 +2515,7 @@ func _step_broken(player, delta: float) -> void:
 	_claw_point = _claw_point.lerp(home, minf(delta / maxf(_claw_timer, delta), 1.0))
 	_claw_timer -= delta
 	if _claw_timer <= PHASE_EPSILON:
-		var wait := _long_wait
 		_end_long()
-		_long_wait = wait
 
 
 # A short transfer moves both claws together. Its phases are the arm phases.

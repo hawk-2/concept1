@@ -10,7 +10,7 @@ const Claw = preload("res://player/climber_arms/arm_claw.gd")
 # The owner's thrown arm leaves from below the view's corner on its side: right, up, back of the eye.
 const OWN_ROOT := Vector3(0.5, -0.5, -0.42)
 
-## A claw stopped dead on a wall: once per climbing pull and once per transfer bite. For sound and effects.
+## A claw stopped dead on a wall: once per climbing pull and once per bite of a thrown claw. For sound and effects.
 signal claw_planted(point: Vector3, normal: Vector3, speed: float)
 
 var _player: CharacterBody3D
@@ -42,6 +42,7 @@ var _shown_eye := Transform3D.IDENTITY
 var _shown_fov := 0.0
 var _shown_opponents: Array[Rect2] = []
 var _shown_rest := false # the resting pose is already on the meshes
+var _gripped: Array[bool] = [false, false] # the thrown claw has a hold it can keep once the body is there
 var claw_source: Object # stands in for the climber in tests
 
 
@@ -76,6 +77,7 @@ func reset() -> void:
 	_last_normal = Vector3.ZERO
 	_still = 0
 	_resting = false
+	_gripped = [false, false]
 
 
 func snapshot_received() -> void:
@@ -131,6 +133,11 @@ func _physics_process(delta: float) -> void:
 		if _pose.attached:
 			_last_normal = _pose.normal
 	_was_attached = _pose.attached
+	for i in 2:
+		if _gripped[i] and not _view.claws[i].out:
+			_gripped[i] = false
+			if _pose.attached:
+				_solver.machine.keep(i)
 	_resting = _is_resting()
 	if _resting:
 		for i in 2:
@@ -150,6 +157,7 @@ func _physics_process(delta: float) -> void:
 		_pose.target = Vector3.INF
 		_pose.landing_feet = Vector3.INF
 	_solver.step(_pose, delta)
+	_latch_claws(player.arm_phase != 0)
 	_report_plants()
 	_find_opponents()
 	var fresh := Engine.get_physics_frames() - _tick == 1 and _to_feet.distance_squared_to(_pose.feet) < 4.0
@@ -206,10 +214,24 @@ func _read_claws() -> void:
 		source = first if first.has_method(&"claw_out") else (second if second.has_method(&"claw_out") else null)
 	for i in 2:
 		var claw := _view.claws[i]
-		var held := claw.out and claw.holding()
 		claw.read(source, i)
-		if claw.out and claw.holding() and not held:
-			claw.surface = _surface_at(claw.tip)
+		if claw.out and not claw.holding():
+			_gripped[i] = false
+
+
+# A claw that has just latched takes hold of what is drawn there.
+func _latch_claws(bite: bool) -> void:
+	for i in 2:
+		var claw := _view.claws[i]
+		if not claw.out or not claw.holding() or claw.grip.is_finite():
+			continue
+		var machine := _solver.machine
+		if machine.latch(_solver, i, claw.tip, Tuning.LONG_CLAW_SPEED, bite):
+			var grip := machine.claws[i].grip
+			claw.take(grip.point + grip.normal * grip.lift, grip.normal)
+			_gripped[i] = true
+		else:
+			claw.take(claw.tip, _surface_at(claw.tip))
 
 
 # The wall under a claw that has just latched, so its toes lie flat on it.
@@ -250,7 +272,7 @@ func _find_opponents() -> void:
 # A full step still runs twice a second, to check the holds.
 func _is_resting() -> bool:
 	var input: Array = [_pose.feet, _pose.body_basis, _pose.height, _pose.pulls, _pose.attached]
-	var quiet: bool = _pose.attached and not _pose.transfer and not _pose.dash and _pose.arm_phase == 0 \
+	var quiet: bool = not _view.claws[0].out and not _view.claws[1].out and _pose.attached and not _pose.transfer and not _pose.dash and _pose.arm_phase == 0 \
 		and _pose.velocity.length_squared() < 0.0001 and input == _was_input
 	_was_input = input
 	_still = _still + 1 if quiet else 0

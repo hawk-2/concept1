@@ -17,9 +17,11 @@ var out := false
 var phase := &"idle"
 var tip := Vector3.ZERO
 var surface := Vector3.ZERO # normal of the wall latched on, zero when unknown
+var grip := Vector3.INF # where it is drawn while it holds: on what is seen there, which may lie behind the tip
 var open := 1.0 # 1: toes spread
 var sag := 0.0 # metres the middle of the cable hangs
 var broke_age := 10.0
+var _gripped_at := Vector3.ZERO # the tip the grip was found for
 var _from := Vector3.ZERO
 var _to := Vector3.ZERO
 
@@ -31,6 +33,7 @@ func read(source: Object, side: int) -> void:
 		out = false
 		phase = &"idle"
 		surface = Vector3.ZERO
+		grip = Vector3.INF
 		return
 	var next: StringName = source.claw_phase(side)
 	var at: Vector3 = source.claw_tip(side)
@@ -47,6 +50,19 @@ func read(source: Object, side: int) -> void:
 		broke_age = 0.0
 	phase = next
 	out = true
+	if not holding() or at.distance_squared_to(_gripped_at) > 0.01:
+		grip = Vector3.INF
+		_gripped_at = at
+	elif grip.is_finite():
+		take(grip, surface)
+
+
+## Holds the wall at this drawn point from now on.
+func take(at: Vector3, normal: Vector3) -> void:
+	grip = at
+	surface = normal
+	_to = at
+	tip = at
 
 
 ## Between the last two ticks.

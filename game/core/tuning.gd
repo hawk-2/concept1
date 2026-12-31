@@ -90,7 +90,7 @@ const CLIMB_HEAVE_RISE := 0.1
 const CLIMB_STOP_TIME := 0.06
 const CLIMB_PULL_DELAY := 0.04 # at most this long from input to the first plant
 # The long reach. Holding the grab key sends one claw out along the aim, left and right in turn. It latches on
-# any climbable surface and reels the body in; letting go of the key, or a jump, lets go and keeps the speed.
+# any surface the body can hold and reels the body in, key down or not; only a new tap of the key lets go early.
 const LONG_REACH_HOLD := 0.13 # seconds the key is held before the claw goes; let go sooner it is a tap, a normal reach
 const LONG_REACH := 35.0
 const LONG_CLAW_SPEED := 60.0
@@ -98,7 +98,10 @@ const LONG_BITE_TIME := 0.06
 const LONG_REEL_SPEED := 24.0
 const LONG_REEL_ACCELERATION := 120.0
 const LONG_RETRACT_SPEED := 90.0
-const LONG_COOLDOWN := 1.5 # from the claw being home again to the next long reach
+# Over the last metres the reel eases from full speed down to this: a clamp, not a slam.
+const LONG_CLAMP_DISTANCE := 1.5
+const LONG_CLAMP_SPEED := 4.0
+const LONG_REEL_LIMIT := 4.0 # seconds; a pull still under way takes the nearest hold
 # Speed kept after a floor jump or a let-go reel: how fast it fades towards CLIMBER_FOOT_SPEED.
 const DRIFT_FADE := 5.0 # with the keys, or none, along it
 const DRIFT_BRAKE := 26.0 # with the keys against or across it

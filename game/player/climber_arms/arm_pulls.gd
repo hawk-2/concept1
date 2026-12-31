@@ -35,6 +35,8 @@ const WAYS: Array[Vector3] = [Vector3(1, -0.35, 0.3), Vector3(1, -1, 0), Vector3
 class Claw:
 	var hold := Solver.Hold.new()
 	var goal := Solver.Hold.new()
+	var grip := Solver.Hold.new() # of a thrown claw, far from the body
+	var kept := false # still in that hold: it lets go with a swing, not a scrape
 	var held := false
 	var swinging := false
 	var age := 0.0
@@ -178,7 +180,9 @@ func _climb(s: Solver, delta: float, stepped: bool) -> void:
 				claw.time = maxf(Tuning.CLIMB_PULL_PERIOD - _since + claw.age, PUNCH)
 			_fly(s, i, delta)
 		elif claw.held:
-			_drag(s, i, side)
+			claw.kept = claw.kept and not pulling
+			if not claw.kept:
+				_drag(s, i, side)
 			_grip(s, i, claw.hold)
 
 
@@ -310,6 +314,7 @@ func _swing(s: Solver, i: int, time: float, loud: bool) -> void:
 			claw.bow = out.normalized() * (at.distance_to(to) * 0.55 + 0.25)
 	claw.swinging = true
 	claw.held = false
+	claw.kept = false
 	claw.loud = loud
 	claw.again = false
 	claw.age = 0.0
@@ -521,6 +526,31 @@ func _launch(s: Solver) -> void:
 			_grab_near(s, i, want, normal, across * side, hit, claw.goal)
 		# One toe of each claw points in, to close on the target between them.
 		claw.goal.roll = PI * 0.5 * side + turned
+
+
+# A thrown claw has latched at `point`: finds its hold on what is drawn there, and reports the plant.
+func latch(s: Solver, i: int, point: Vector3, speed: float, bite: bool) -> bool:
+	var way := (point - s.arms[i].shoulder).normalized()
+	var hit := s._cast(point - way * 0.4, point + way * 0.4)
+	if hit.is_empty() or (hit.normal as Vector3).dot(way) > -0.05:
+		return false
+	var claw := claws[i]
+	var side := -1.0 if i == 0 else 1.0
+	_grab_near(s, i, point, hit.normal, s._across(hit.normal) * side, hit, claw.grip)
+	var plant := [claw.grip.point + claw.grip.normal * claw.grip.lift, claw.grip.normal, speed]
+	(bites if bite else plants).append(plant)
+	return true
+
+
+# The thrown claw is where the body now hangs: it keeps that hold, and climbing goes on from it.
+func keep(i: int) -> void:
+	var claw := claws[i]
+	claw.hold.copy(claw.grip)
+	claw.kept = true
+	claw.held = is_instance_valid(claw.hold.collider)
+	claw.swinging = false
+	claw.loud = false
+	claw.was = claw.hold.wrist()
 
 
 const SHALLOW := 0.35 # a recess the claw goes into rather than round
