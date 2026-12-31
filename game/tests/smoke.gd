@@ -96,7 +96,7 @@ func _practice() -> void:
 
 # The real game against servers of another version, and a third player at a full one.
 func _refusals() -> void:
-	for case: Array in [[7, "Update the game"], [0, "The server needs an update"]]:
+	for case: Array in [[8, "Update the game"], [0, "The server needs an update"]]:
 		var port := _spare_port()
 		var server := _launch("v%d-server" % case[0], ["--", "--server", "--bind=" + LOOPBACK,
 			"--port=%d" % port, "--protocol=%d" % case[0]])

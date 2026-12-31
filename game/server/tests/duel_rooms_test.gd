@@ -3,6 +3,7 @@ extends Node
 const Session = preload("res://net/session.gd")
 const Rooms = preload("res://server/duel_rooms.gd")
 const Server = preload("res://server/duel_server.gd")
+const Duel = preload("res://match/duel.gd")
 const Tuning = preload("res://core/tuning.gd")
 
 class Client:
@@ -63,12 +64,27 @@ func _run() -> void:
 	_url = "ws://[::1]:%d" % port
 	var host := _session("Host")
 	host._start_server({"port": str(port), "bind": "::1", "countdown": "0.05", "map": "ruin"})
+	_stall_rule()
 	await _exercise(host._rooms)
 	for client in _clients:
 		client.net.leave()
 	_check(await _until(func() -> bool: return host._rooms.get_child_count() == 0),
 		"Disconnecting everyone frees all room worlds")
 	get_tree().quit(0 if _failures == 0 else 1)
+
+
+# Shots a stalled line delivers together are not refused as too fast; the rate still holds.
+func _stall_rule() -> void:
+	var duel := Duel.new()
+	duel.configure({"practice": ""})
+	duel.add_player(0, Tuning.Weapon.RIFLE)
+	duel.tick(1.0)
+	_check(duel.fire(0) == Duel.Shot.ACCEPTED and duel.fire(0) == Duel.Shot.INTERVAL, "Two shots at once are too fast")
+	duel.stalled(0, 0.2)
+	var accepted := 0
+	for shot in range(8):
+		accepted += int(duel.fire(0) == Duel.Shot.ACCEPTED)
+	_check(accepted == 2, "A stall forgives the shots it held back, and no more")
 
 
 func _exercise(rooms: Rooms) -> void:

@@ -494,7 +494,7 @@ func set_match_state(s: Dictionary, my_slot: int) -> void:
 				var present: Variant = s.get("present", [true, true])
 				if _my_slot >= 0 and present is Array and present.size() >= 2 and not present[1 - _my_slot]:
 					_state_icon = &"left"
-				_clock = format_time(time_left)
+				_clock = format_time(time_left) if time_left > 0.0 else ""
 				if s.get("sudden_death", false):
 					_clock = ""
 					if _state_icon.is_empty():

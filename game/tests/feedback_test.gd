@@ -118,7 +118,7 @@ func _test_movement(local: bool) -> void:
 		_state(player, move, Player.Mode.GROUND, Vector3.RIGHT * 9.0)
 	_expect(move.events == [MoveAudio.Cue.STEP], "Bob trough or distance triggers one footstep")
 	if not local:
-		_expect(move._shots.any(func(v: Node) -> bool: return v.max_distance == 20.0), "Remote steps have a 20 m range")
+		_expect(move._shots.any(func(v: Node) -> bool: return v.max_distance == 35.0), "Remote steps have a 35 m range")
 
 	move.events.clear()
 	_state(player, move, Player.Mode.AIR, Vector3.UP * 5.0)

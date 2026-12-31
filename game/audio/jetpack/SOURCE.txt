@@ -1,3 +1,2 @@
-Jetpack cues. Every file here is synthesized by art/sounds/build_rigs.js (node art/sounds/build_rigs.js).
-No recordings are used, so there is nothing to licence: the sounds are this project's own work.
-48 kHz, 16-bit, mono.
+Jetpack cues. Synthesis only, no recordings. cutout, brake_loop: art/sounds/build_rigs.js;
+thud, sputter, cough, recharge, shift: art/sounds/build_military.js. 48 kHz, 16-bit, mono.

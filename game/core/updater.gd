@@ -1,7 +1,7 @@
 extends CanvasLayer
 ## Keeps an exported copy current. On start it asks GitHub for the newest release of the repository named in
 ## the project setting application/config/update_repo ("owner/name"; empty turns updates off). A release is
-## tagged with the build name (dawn-2) and carries two files: <tag>.exe and <tag>.pck.
+## tagged with the build name (dawn-3) and carries two files: <tag>.exe and <tag>.pck.
 ## A newer one is downloaded beside the running game, started, and this copy quits. The new copy deletes the old.
 
 signal busy_changed(busy: bool)

@@ -19,10 +19,12 @@ uniform float z_clip = 1.0;
 // A reaching arm is cut off this close to the eye.
 uniform float near_cut = 0.0;
 
+#ifndef ARM_OWN_VERTEX
 void vertex() {
 	// Flying arms are squashed towards the eye, as the rifle is, so walls cannot swallow them.
 	Z_CLIP_SCALE = z_clip;
 }
+#endif
 
 void paint(vec4 zone, vec3 normal, vec3 view, mat4 inv_view, out vec3 albedo, out float metal, out float rough, out float spec, out vec3 emit) {
 	float code = zone.g;

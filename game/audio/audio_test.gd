@@ -11,6 +11,8 @@ const GunAudio := preload("res://audio/gun_audio.gd")
 const Assembly := preload("res://combat/weapons/assembly.gd")
 const Tuning := preload("res://core/tuning.gd")
 const Place := preload("res://audio/place.gd")
+const Spatial := preload("res://audio/spatial.gd")
+const UiAudio := preload("res://audio/ui_audio.gd")
 const SOUND := "res://audio/"
 const GUN := "res://audio/gun/"
 const STEP := 1.0 / 60.0
@@ -95,6 +97,7 @@ func _ready() -> void:
 	_check_headshot()
 	_check_without_voices()
 	_check_jetpack()
+	_check_engine()
 	_check_climber()
 	_check_remote()
 	_check_gun_files()
@@ -104,6 +107,13 @@ func _ready() -> void:
 	_check_hanging()
 	_check_knife()
 	_check_environments()
+	_check_direction()
+	_check_remote_positions()
+	_check_remote_hands()
+	_check_claw_reach()
+	_check_life()
+	await _check_menus()
+	await _check_occlusion()
 	print("%s audio_test: %d checks, %d failed" % ["PASS" if _failures == 0 else "FAIL", _checks, _failures])
 	await get_tree().create_timer(2.2).timeout # let the voices finish, or they count as leaked
 	get_tree().quit(0 if _failures == 0 else 1)
@@ -227,6 +237,52 @@ func _check_without_voices() -> void:
 	_discard(spy, null)
 
 
+# The engine is silent unless it thrusts, and its level and pitch rise with the body's speed.
+func _check_engine() -> void:
+	for local: bool in [true, false]:
+		var who := "own" if local else "remote"
+		var spy := Spy.new()
+		spy.is_local = local
+		add_child(spy)
+		spy._build_voices()
+		var player := RigBody.make(self, local, Player.Rig.JETPACK, TestJetpack)
+		for off: Array in [[Player.Mode.GROUND, Vector3.ZERO], [Player.Mode.GROUND, Vector3(5, 0, 0)],
+				[Player.Mode.AIR, Vector3(0, -12, 0)]]:
+			player.mode = off[0]
+			player.velocity = off[1]
+			player.jetpack.fuel = 0.5 # refuelling
+			_tick(spy, player, 0.3)
+			_check(spy.count(Spy.BURN) == 0 and not spy._burn.playing and not spy._afterburner.playing
+				and not spy._brake.playing, "%s engine is silent when off (mode %d, %s)" % [who, off[0], off[1]])
+		player.mode = Player.Mode.FLY
+		var levels: Array[float] = []
+		var pitches: Array[float] = []
+		for speed: Vector3 in [Vector3(0, 0.3, 0), Vector3(Tuning.FLIGHT_SPEED, 0, 0),
+				Vector3(Tuning.FLIGHT_SPEED, -Tuning.FLIGHT_DESCEND_SPEED, 0)]:
+			player.velocity = speed
+			_tick(spy, player, 1.5)
+			levels.append(spy._burn.volume_db)
+			pitches.append(spy._burn.pitch_scale)
+		_check(spy._burn.playing and spy.count(Spy.BURN) == 1, "%s engine runs while it thrusts" % who)
+		_check(levels[1] > levels[0] + 4.0 and levels[2] > levels[1] + 2.0,
+			"%s engine grows louder with speed: %s" % [who, levels])
+		_check(pitches[1] > pitches[0] + 0.25 and pitches[2] > pitches[1] + 0.1,
+			"%s engine rises in pitch with speed: %s" % [who, pitches])
+		# One frame at another speed barely moves it.
+		player.velocity = Vector3.ZERO
+		_tick(spy, player, STEP)
+		_check(spy._burn.pitch_scale > pitches[2] - 0.08, "%s engine does not flutter" % who)
+		player.mode = Player.Mode.AIR
+		_tick(spy, player, 0.05)
+		_check(spy._burn.playing and spy._burn_gain < 1.0 and spy._burn_gain > 0.0, "%s engine fades out" % who)
+		_tick(spy, player, 0.15)
+		_check(not spy._burn.playing and is_zero_approx(spy._burn_gain), "%s engine is gone within 0.2 s" % who)
+		player.mode = Player.Mode.FLY
+		_tick(spy, player, STEP)
+		_check(spy._burn_gain > 0.0 and spy._burn_gain < 0.5, "%s engine fades in" % who)
+		_discard(spy, player)
+
+
 func _check_jetpack() -> void:
 	var spy := Spy.new()
 	add_child(spy)
@@ -237,6 +293,7 @@ func _check_jetpack() -> void:
 	player.mode = Player.Mode.FLY
 	_tick(spy, player, STEP)
 	_check(spy.count(MoveAudio.Cue.START) == 1 and spy.count(Spy.BURN) == 1, "the burner starts with the flight")
+	_check(spy._streams[MoveAudio.Cue.START] == spy._streams[MoveAudio.Cue.IGNITE], "the engine starts with the ignite cue")
 	var idle: float = spy._burn.pitch_scale
 	player.jetpack.boosting = true
 	player.velocity = Vector3(14, 10, 0)
@@ -404,6 +461,272 @@ func _check_remote() -> void:
 	_check(voice != null and voice.top_level and voice.global_position == point, "a remote claw sounds where it struck")
 	_check(spy._burn is AudioStreamPlayer3D and spy._burn.top_level, "a remote burner is placed in the world")
 	_discard(spy, player)
+
+
+# What the long reach publishes, as move_audio.gd reads it.
+class FakeClaws extends RefCounted:
+	var phases: Array = [0, 0]
+	var tip := Vector3(10, 4, -20)
+
+	func claw_phase(side: int) -> Variant:
+		return phases[side]
+
+	func claw_tip(_side: int) -> Vector3:
+		return tip
+
+
+class ClawSpy extends Spy:
+	var claws := FakeClaws.new()
+
+	func _claw_source(_player: Player) -> Object:
+		return claws
+
+
+func _camera() -> Camera3D:
+	var camera := Camera3D.new()
+	add_child(camera)
+	camera.current = true
+	return camera
+
+
+func _check_direction() -> void:
+	var facing := Basis.IDENTITY # looking down -Z
+	for pair: Array in [[Vector3(0, 0, -10), Spatial.BUS], [Vector3(10, 0, 0), Spatial.BUS], [Vector3(0, 0, 10), Spatial.BEHIND],
+			[Vector3(0, -8, -6), Spatial.BELOW], [Vector3(0, 8, -6), Spatial.ABOVE], [Vector3(0, -1.6, 0), Spatial.BUS]]:
+		_check(Spatial.direction_bus(facing, pair[0]) == pair[1], "a source at %s is heard on %s" % pair)
+	Spatial.ensure_buses()
+	for bus: StringName in [Spatial.BEHIND, Spatial.BELOW, Spatial.ABOVE, Spatial.BLOCKED]:
+		var index := AudioServer.get_bus_index(bus)
+		_check(index > 0 and AudioServer.get_bus_effect_count(index) > 0 and AudioServer.get_bus_send(index) == Spatial.BUS,
+			"%s is a filter into the combat bus" % bus)
+
+
+# A voice from away: 3D, full pan, where the source is.
+func _placed(voice: Node, at: Vector3, what: String) -> void:
+	var far := voice as AudioStreamPlayer3D
+	_check(far != null and far.global_position.distance_to(at) < 0.01, what + " plays in 3D at its source")
+	if far != null:
+		_check(is_equal_approx(far.panning_strength, Spatial.PANNING) and far.attenuation_model
+			== AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE, what + " pans fully and thins with distance")
+
+
+# Close is clearly louder, and it can still be heard `far` metres off.
+func _attenuates(voice: AudioStreamPlayer3D, far: float, what: String) -> void:
+	var near_db := Spatial.heard_db(voice.volume_db, voice.unit_size, voice.max_distance, voice.max_db, 4.0)
+	var far_db := Spatial.heard_db(voice.volume_db, voice.unit_size, voice.max_distance, voice.max_db, far)
+	_check(far_db > -45.0 and near_db > far_db + 8.0, "%s: %.1f dB at 4 m, %.1f dB at %.0f m" % [what, near_db, far_db, far])
+
+
+func _check_remote_positions() -> void:
+	var camera := _camera()
+	var spy := Spy.new()
+	spy.is_local = false
+	add_child(spy)
+	spy._build_voices()
+	var at := Vector3(12, 3, -30)
+	for kind in range(MoveAudio.Cue.size()):
+		spy._start(spy._steps[0], kind, 0.0, 1.0, at)
+		var voice := spy._shots[(spy._shot + MoveAudio.VOICES - 1) % MoveAudio.VOICES] as AudioStreamPlayer3D
+		var name: String = MoveAudio.Cue.keys()[kind]
+		_placed(voice, at, name)
+		_check(voice.max_distance == MoveAudio.RANGES[kind] and voice.volume_db == MoveAudio.REMOTE_GAINS[kind],
+			name + " carries its own range and level")
+		_attenuates(voice, voice.max_distance * 0.55, name)
+	# Without a place of its own a cue comes from the body.
+	spy.global_position = Vector3(-7, 2, 9)
+	spy._cue(MoveAudio.Cue.DASH)
+	var last := spy._shots[(spy._shot + MoveAudio.VOICES - 1) % MoveAudio.VOICES] as AudioStreamPlayer3D
+	_placed(last, spy.global_position, "a cue with no point")
+	_check(last.bus == Spatial.BEHIND, "and from behind it is filtered")
+	for loop: Node in [spy._burn, spy._pull, spy._brake, spy._afterburner]:
+		_check(loop is AudioStreamPlayer3D, "every loop of somebody else is 3D")
+	_attenuates(spy._burn, 70.0, "the opponent's engine")
+	_discard(spy, null)
+
+	var guns := GunSpy.new()
+	add_child(guns)
+	for weapon in range(5):
+		guns.fire_remote(at, weapon)
+		_placed(guns._remotes[weapon], at, "the shot of weapon %d" % weapon)
+		if weapon < GunAudio.KNIFE:
+			_attenuates(guns._remotes[weapon], 100.0, "the shot of weapon %d" % weapon)
+	guns.fire_remote(at, GunAudio.RIFLE)
+	guns.impact(at)
+	_placed(guns.played[-1], at, "an impact")
+	_attenuates(guns.played[-1], 30.0, "an impact")
+	guns.fire_remote(at, GunAudio.KNIFE)
+	guns.impact(at)
+	_check(guns.played[-1] == guns._stabs[1], "their blade on a wall sounds as a blade")
+	guns.knife_hit(at, true)
+	_placed(guns.played[-1], at, "a blade landing")
+	guns.fire_remote(at, GunAudio.SNIPER)
+	guns.played.clear()
+	guns._process(0.5)
+	guns._process(0.4)
+	_check(guns.played.count(guns._far_bolt) == 2, "their sniper's bolt is worked after the shot")
+	_placed(guns._far_bolt, at, "their bolt")
+	remove_child(guns)
+	guns.free()
+	remove_child(camera)
+	camera.free()
+
+
+func _check_remote_hands() -> void:
+	var cue := MoveAudio.Cue
+	var spy := Spy.new()
+	spy.is_local = false
+	add_child(spy)
+	spy._build_voices()
+	var player := RigBody.make(self, false, Player.Rig.JETPACK)
+	player.global_position = Vector3(8, 0, -6)
+	player.mode = Player.Mode.GROUND
+	_tick(spy, player, STEP)
+	_check(spy.count(cue.SWITCH) == 0 and spy.count(cue.DRAW) == 0, "the weapon they come with is not drawn")
+	player.weapon = Tuning.Weapon.PISTOL
+	_tick(spy, player, 1.0)
+	_check(spy.count(cue.SWITCH) == 1 and spy.count(cue.DRAW) == 3, "their change of weapon is heard, piece by piece")
+	player._remote_flags = Player.FLAG_RELOAD
+	_tick(spy, player, 1.2)
+	_check(spy.count(cue.RELOAD) == 3, "their pistol reload is heard")
+	player._remote_flags = 0
+	_tick(spy, player, STEP)
+	player.weapon = Tuning.Weapon.RIFLE
+	_tick(spy, player, STEP)
+	player._remote_flags = Player.FLAG_RELOAD
+	_tick(spy, player, 0.4)
+	var heard := spy.count(cue.RELOAD)
+	player._remote_flags = 0
+	_tick(spy, player, 2.0)
+	_check(spy.count(cue.RELOAD) == heard, "a reload they drop falls silent")
+	player.set_alive(false)
+	_tick(spy, player, 0.1)
+	_check(spy._death != null and spy._death.playing, "their fall is heard")
+	_placed(spy._death, player.global_position + Vector3.UP * 0.35, "their fall")
+	_discard(spy, player)
+	var own := Spy.new()
+	add_child(own)
+	own._build_voices()
+	var self_body := RigBody.make(self, true, Player.Rig.JETPACK)
+	_tick(own, self_body, STEP)
+	self_body.weapon = Tuning.Weapon.SNIPER
+	_tick(own, self_body, 1.0)
+	_check(own.count(cue.SWITCH) == 0 and own.count(cue.DRAW) == 0, "your own hands are left to gun_audio.gd")
+	_check(own._shots.all(func(v: Node) -> bool: return v is AudioStreamPlayer), "your own sounds stay centred")
+	_discard(own, self_body)
+
+
+func _check_claw_reach() -> void:
+	var cue := MoveAudio.Cue
+	for local: bool in [false, true]:
+		var spy := ClawSpy.new()
+		spy.is_local = local
+		add_child(spy)
+		spy._build_voices()
+		var player := RigBody.make(self, local, Player.Rig.CLIMBER)
+		_tick(spy, player, STEP)
+		_check(spy._cables[0] == null, "no cable before a reach")
+		spy.claws.phases = [1, 0]
+		_tick(spy, player, 0.1)
+		_check(spy.count(cue.CLAW_FIRE) == 1 and spy._cables[0].playing, "the claw fires and pays out")
+		if not local:
+			_placed(spy._cables[0], spy.claws.tip, "the paying cable")
+		spy.claws.phases = ["latched", 0]
+		_tick(spy, player, 0.1)
+		_check(spy.count(cue.CLAW_LATCH) == 1 and not spy._cables[0].playing, "it latches and the drum stops")
+		if not local:
+			_placed(spy._shots[(spy._shot + MoveAudio.VOICES - 1) % MoveAudio.VOICES], spy.claws.tip, "the latch")
+		spy.claws.phases = [3, 0]
+		_tick(spy, player, 0.1)
+		_check(spy._reels[0].playing, "it reels in")
+		spy.claws.phases = [5, 1]
+		_tick(spy, player, 0.1)
+		_check(spy.count(cue.CABLE_BREAK) == 1 and not spy._reels[0].playing and spy._cables[1].playing, "a shot cable breaks")
+		spy.claws.phases = [0, 4]
+		_tick(spy, player, 0.1)
+		_check(spy.count(cue.CLAW_MISS) == 1 and spy._reels[1].playing, "a miss winds back")
+		spy.claws.phases = [0, 0]
+		_tick(spy, player, 0.1)
+		_check(not spy._reels[1].playing and not spy._cables[1].playing, "idle claws are silent")
+		_discard(spy, player)
+	var plain := Spy.new()
+	var body := RigBody.make(self, false, Player.Rig.CLIMBER)
+	if not body.wall_climber.has_method(&"claw_phase") and not body.has_method(&"claw_phase"):
+		_check(plain._claw_source(body) == null, "without the long reach nothing is asked")
+	plain.free()
+	RigBody.discard(body)
+
+
+# Your own death and return are flat, the opponent's placed; a spawn's reset() does not lose the return.
+func _check_life() -> void:
+	for local: bool in [true, false]:
+		var spy := Spy.new()
+		spy.is_local = local
+		add_child(spy)
+		spy._build_voices()
+		var player := RigBody.make(self, local, Player.Rig.JETPACK)
+		_tick(spy, player, 0.1)
+		_check(spy._respawn == null and spy._death == null, "a first spawn has neither")
+		player.set_alive(false)
+		_tick(spy, player, 0.1)
+		_check(spy._death.playing and spy._death is AudioStreamPlayer == local, "the death is heard, flat only when yours")
+		spy.reset()
+		player.set_alive(true)
+		_tick(spy, player, 0.1)
+		_check(spy._respawn != null and spy._respawn.playing and spy._respawn is AudioStreamPlayer == local,
+			"the return is heard after the spawn's reset")
+		spy._respawn.stop()
+		spy.reset()
+		_tick(spy, player, 0.1)
+		_check(not spy._respawn.playing, "a reset without a death is silent")
+		_discard(spy, player)
+
+
+func _check_menus() -> void:
+	var menus := UiAudio.attach(get_tree())
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(menus.is_inside_tree() and menus._voices.is_empty(), "no menu voices on a headless machine")
+	menus._build_voices()
+	var confirm := Button.new()
+	confirm.text = "Rematch"
+	var back := Button.new()
+	back.text = "Leave"
+	add_child(confirm)
+	add_child(back)
+	confirm.pressed.emit()
+	_check(menus._voices[&"confirm"].playing and not menus._voices[&"back"].playing, "a button confirms")
+	back.pressed.emit()
+	_check(menus._voices[&"back"].playing, "a way out sounds as one")
+	back.mouse_entered.emit()
+	_check(menus._voices[&"move"].playing, "moving onto a button ticks")
+	for cue: StringName in UiAudio.LEVELS:
+		var samples := _samples(menus._voices[cue].stream)
+		_check(samples.size() < 48000 * 0.15 and absi(samples[-1]) < 100, "%s is short and ends in silence" % cue)
+	get_tree().node_added.disconnect(menus._watch)
+	for node: Node in [menus, confirm, back]:
+		node.queue_free()
+
+
+# A building between the listener and the source muffles it.
+func _check_occlusion() -> void:
+	var camera := _camera()
+	var wall := StaticBody3D.new()
+	wall.collision_layer = Tuning.LEVEL_MASK
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(10, 10, 1)
+	shape.shape = box
+	wall.add_child(shape)
+	add_child(wall)
+	wall.position = Vector3(0, 0, -10)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check(Spatial.bus_for(camera, Vector3(0, 0, -30)) == Spatial.BLOCKED, "a wall between muffles")
+	_check(Spatial.bus_for(camera, Vector3(0, 0, -9.5)) == Spatial.BUS, "a claw on the near face does not")
+	remove_child(wall)
+	wall.free()
+	remove_child(camera)
+	camera.free()
 
 
 func _check_gun_files() -> void:

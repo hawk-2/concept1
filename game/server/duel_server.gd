@@ -6,6 +6,7 @@ signal state_relay(peer: int, slot: int, match_id: int, life_id: int, state: Dic
 const Duel = preload("res://match/duel.gd")
 const Maps = preload("res://arena/maps/maps.gd")
 const Tuning = preload("res://core/tuning.gd")
+const ClawHits = preload("res://combat/claw_hits.gd")
 const ARENA := "res://arena/arena.tscn"
 const SPAWNS := [Vector3(0, 6, 12), Vector3(0, 6, -12), Vector3(12, 9, 12)]
 # With --near-spawns, which session.gd drops unless the server is bound to loopback, both players start
@@ -17,8 +18,20 @@ const MOVEMENT_SLACK := 6.0
 # A body refused for this long is taken where it says it is, if it could have flown there.
 const RESYNC_AFTER := 0.5
 # A shot is judged against the other body where its shooter saw it, at most this long ago.
-const MAX_REWIND_MS := 250
+const MAX_REWIND_MS := 300
 const HISTORY_MS := 600
+# A shooter's states come every 33 ms. A longer quiet and then three in one frame means the line stalled;
+# a shooter who merely paused resumes at the usual pace.
+const STATE_GAP := 1.0 / 30.0
+const STALL_AFTER := 0.1
+
+# A climber's claw state: phase + sides * 8 + long * 32 + serial * 64 (wall_climber.gd).
+const CLAW_BROKEN := 5
+# After a break its owner needs a moment to hear of it. From then until the lock ends the body may gain on the
+# spot the claw held only this fast, with this much to spare; a reel that goes on is refused like any wrong place.
+const CLAW_GRACE := 0.35
+const CLAW_CHASE_SPEED := 16.0
+const CLAW_CHASE_SLACK := 3.0
 
 enum Action { FIRE, RELOAD, VOTE, RIG, EQUIP }
 
@@ -36,7 +49,16 @@ var _move_credit: Array[float] = [MOVEMENT_SLACK, MOVEMENT_SLACK]
 var _state_seq: Array[int] = [-1, -1]
 var _shot_seq: Array[Dictionary] = [{}, {}]
 var _refused_at: Array[float] = [-1.0, -1.0] # since when its states have been refused
-var _history: Array[Array] = [[], []] # per player: [ms, pos, crouch, yaw], oldest first
+var _quiet: Array[float] = [0.0, 0.0] # the quiet before the states of this frame
+var _quiet_frame: Array[int] = [-1, -1]
+var _bunched: Array[int] = [0, 0]
+var _history: Array[Array] = [[], []] # per player: [ms, pos, crouch, yaw, claw, claw tip], oldest first
+var _claw_serial: Array[int] = [-1, -1] # the reach whose damage is being counted, -1 none
+var _claw_damage: Array[int] = [0, 0]
+var _claw_broken: Array[int] = [-1, -1] # the reach last broken
+var _claw_broke_at: Array[float] = [-10.0, -10.0]
+var _claw_anchor: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _claw_credit: Array[float] = [0.0, 0.0]
 var _pending: Array[Array] = []
 var _swings: Array[Array] = [] # heavy knife swings still winding up
 var _now: float = 0.0
@@ -161,7 +183,10 @@ func _spawn(slot: int, rig: int, life_id: int) -> void:
 		_state_seq[slot] = -1
 		_shot_seq[slot].clear()
 		_refused_at[slot] = -1.0
-		_history[slot] = [[Time.get_ticks_msec(), xform.origin, false, _states[slot].yaw]]
+		_history[slot] = [[Time.get_ticks_msec(), xform.origin, false, _states[slot].yaw, 0, Vector3.ZERO]]
+		_claw_serial[slot] = -1
+		_claw_broken[slot] = -1
+		_claw_broke_at[slot] = -10.0
 		var args := [slot, xform, rig, life_id]
 		if weapon in Duel.PRIMARIES:
 			args.append(weapon)
@@ -195,6 +220,7 @@ func receive_state(peer: int, match_id: int, life_id: int, seq: int, state: Dict
 	var pos: Vector3 = state.pos
 	var last: Vector3 = _states[slot].pos
 	var silence := _now - _moves_at[slot]
+	_watch_for_stall(slot, silence)
 	var credit := minf(MOVEMENT_SLACK, _move_credit[slot] + MAX_SPEED * silence)
 	var distance := last.distance_to(pos)
 	if distance > credit:
@@ -204,6 +230,8 @@ func receive_state(peer: int, match_id: int, life_id: int, seq: int, state: Dict
 		if _now - _refused_at[slot] < RESYNC_AFTER or distance > MOVEMENT_SLACK + MAX_SPEED * silence:
 			return
 		credit = distance
+	if not _claw_let_go(slot, last, pos, silence):
+		return
 	_refused_at[slot] = -1.0
 	_moves_at[slot] = _now
 	_move_credit[slot] = credit - distance
@@ -219,9 +247,10 @@ func receive_state(peer: int, match_id: int, life_id: int, seq: int, state: Dict
 	# The shooter sends this stamp back with a shot, to say which moment it was looking at.
 	var now := Time.get_ticks_msec()
 	clean["t"] = now
+	_read_claw(slot, state, clean)
 	_states[slot] = clean
 	var history := _history[slot]
-	history.append([now, pos, (int(clean.flags) & 1) != 0, clean.yaw])
+	history.append([now, pos, (int(clean.flags) & 1) != 0, clean.yaw, clean.get("claw", 0), clean.get("claw_at", Vector3.ZERO)])
 	while history[0][0] < now - HISTORY_MS:
 		history.pop_front()
 	var body := _puppets[slot]
@@ -230,6 +259,59 @@ func receive_state(peer: int, match_id: int, life_id: int, seq: int, state: Dict
 	var other := players[1 - slot]
 	if other != 0:
 		state_relay.emit(other, slot, match_id, life_id, clean)
+
+
+func _watch_for_stall(slot: int, silence: float) -> void:
+	var frame := Engine.get_process_frames()
+	if silence > STALL_AFTER and _state_seq[slot] >= 0:
+		_quiet[slot] = silence
+		_quiet_frame[slot] = frame
+		_bunched[slot] = 1
+	elif frame == _quiet_frame[slot]:
+		_bunched[slot] += 1
+		if _bunched[slot] == 3:
+			rules.stalled(slot, _quiet[slot] - STATE_GAP)
+# A claw that is away from the body, checked and copied into the state the others get.
+func _read_claw(slot: int, state: Dictionary, clean: Dictionary) -> void:
+	var claw := _small(state.get("claw"), 16383)
+	var phase := claw & 7
+	if rules.state.rigs[slot] != 1 or phase == 0 or phase > CLAW_BROKEN or (claw >> 3) & 3 == 0:
+		_claw_serial[slot] = -1
+		return
+	var serial := claw >> 6
+	if serial != _claw_serial[slot]:
+		_claw_serial[slot] = serial
+		_claw_damage[slot] = 0
+	if serial == _claw_broken[slot] or _claw_locked(slot):
+		# That reach is over, whatever its owner says, and no other may begin yet.
+		if _now - _claw_broke_at[slot] > Tuning.CLAW_BROKEN_TIME:
+			return
+		claw = claw & ~7 | CLAW_BROKEN
+	var root := ClawHits.shoulder(clean.pos, clean.yaw, (int(clean.flags) & 1) != 0, 0)
+	clean["claw"] = claw
+	# A tip may lie a little under a floor or over the ceiling: only its distance is checked.
+	var tip: Variant = state.get("claw_at")
+	clean["claw_at"] = root + ((tip as Vector3) - root).limit_length(Tuning.LONG_REACH + 5.0) \
+		if tip is Vector3 and tip.is_finite() else root
+	clean["claw_ms"] = _small(state.get("claw_ms"), 60000)
+
+
+func _claw_locked(slot: int) -> bool:
+	return _now - _claw_broke_at[slot] < Tuning.CLAW_LOCK
+
+
+# False for a body still being pulled along by a reach that was broken.
+func _claw_let_go(slot: int, last: Vector3, pos: Vector3, silence: float) -> bool:
+	if not _claw_locked(slot) or _now - _claw_broke_at[slot] < CLAW_GRACE:
+		return true
+	var moved := pos - last
+	moved.y = maxf(moved.y, 0.0) # falling is free
+	var gained := maxf(0.0, moved.dot(last.direction_to(_claw_anchor[slot])))
+	var credit := minf(CLAW_CHASE_SLACK, _claw_credit[slot] + CLAW_CHASE_SPEED * silence)
+	if gained > credit:
+		return false
+	_claw_credit[slot] = credit - gained
+	return true
 
 
 # Where the segment enters the hit capsule of someone standing at feet, or INF.
@@ -285,13 +367,18 @@ func queue_action(peer: int, match_id: int, life_id: int, action: int, args: Arr
 func _physics_process(delta: float) -> void:
 	_now += delta
 	rules.tick(delta)
-	if not _pending.is_empty():
-		var pending := _pending
-		_pending = []
-		for item in pending:
-			_apply_action(item[0], item[1], item[2], item[3], item[4], item[5])
 	while not _swings.is_empty() and _now >= _swings[0][0]:
 		_land(_swings.pop_front())
+
+
+# Actions are judged in the frame that received them, not at the next physics tick.
+func _process(_delta: float) -> void:
+	if _pending.is_empty():
+		return
+	var pending := _pending
+	_pending = []
+	for item in pending:
+		_apply_action(item[0], item[1], item[2], item[3], item[4], item[5])
 
 
 func _apply_action(peer: int, match_id: int, life_id: int, action: int, args: Array, arrived: int) -> void:
@@ -389,7 +476,7 @@ func _reject_fire(slot: int, weapon: int, reason: StringName) -> void:
 		_report_ammo(slot, rules.lives[slot].ammo[weapon], weapon)
 
 
-# Where a player stood at that moment: [pos, crouch, yaw].
+# Where a player stood at that moment: [pos, crouch, yaw, claw, claw tip].
 func _past(slot: int, at: int) -> Array:
 	var history := _history[slot]
 	var i := history.size() - 1
@@ -397,10 +484,13 @@ func _past(slot: int, at: int) -> Array:
 		i -= 1
 	var from: Array = history[i]
 	if i == history.size() - 1 or at <= from[0]:
-		return [from[1], from[2], from[3]]
+		return from.slice(1)
 	var to: Array = history[i + 1]
 	var share := float(at - from[0]) / float(to[0] - from[0])
-	return [(from[1] as Vector3).lerp(to[1], share), to[2], lerp_angle(from[3], to[3], share)]
+	# One reach moves on between two states; a claw that is only coming out, or is home again, stays as it was.
+	var same: bool = int(from[4]) & 7 != 0 and int(to[4]) & 7 != 0 and int(from[4]) >> 6 == int(to[4]) >> 6
+	return [(from[1] as Vector3).lerp(to[1], share), to[2], lerp_angle(from[3], to[3], share), from[4],
+		(from[5] as Vector3).lerp(to[5], share) if same else from[5]]
 
 
 func _strike(slot: int, origin: Vector3, direction: Vector3, weapon: int, lag: int = 0) -> void:
@@ -416,6 +506,7 @@ func _strike(slot: int, origin: Vector3, direction: Vector3, weapon: int, lag: i
 	var feet := Vector3.ZERO
 	var height := Tuning.STAND_HEIGHT
 	var yaw := 0.0
+	var claw := 0 # of the reach struck, when a claw is in front of every body
 	for candidate: int in _puppets:
 		if candidate == slot:
 			continue
@@ -423,18 +514,32 @@ func _strike(slot: int, origin: Vector3, direction: Vector3, weapon: int, lag: i
 		var capsule := (_puppets[candidate].get_child(0) as CollisionShape3D).shape as CapsuleShape3D
 		var tall := capsule.height - Tuning.HIT_PADDING * 2.0
 		var facing: float = _states[candidate].yaw
+		var out: int = _states[candidate].get("claw", 0)
+		var tip: Vector3 = _states[candidate].get("claw_at", Vector3.ZERO)
 		if lag > 0 and candidate != Duel.TARGET_SLOT:
 			var past := _past(candidate, Time.get_ticks_msec() - lag)
 			at = past[0]
 			tall = Tuning.CROUCH_HEIGHT if past[1] else Tuning.STAND_HEIGHT
 			facing = past[2]
+			out = past[3]
+			tip = past[4]
+		if out & 7 != 0 and out & 7 != CLAW_BROKEN:
+			var struck := ClawHits.entry(at, facing, tall < Tuning.STAND_HEIGHT, (out >> 3) & 3, tip, origin, end)
+			if struck.is_finite():
+				end = struck
+				victim = candidate
+				claw = out
 		var entry := _body_entry(at, tall, origin, end)
 		if entry.is_finite():
 			end = entry
 			victim = candidate
+			claw = 0
 			feet = at
 			height = tall
 			yaw = facing
+	if claw != 0:
+		_strike_claw(slot, victim, claw >> 6, weapon, origin, end)
+		return
 	var head := false
 	if victim != -1:
 		var at := Duel.head_point(feet, height, origin, far)
@@ -459,3 +564,24 @@ func _strike(slot: int, origin: Vector3, direction: Vector3, weapon: int, lag: i
 			_remove_puppet(victim)
 	else:
 		message.emit(players[victim], "damaged", [origin, Duel.damage_of(head, weapon, back), head])
+
+
+# A claw or its arm takes the shot, and the body behind it is not hurt. Enough of it breaks the reach.
+func _strike_claw(slot: int, victim: int, serial: int, weapon: int, origin: Vector3, at: Vector3) -> void:
+	_broadcast("shot", [slot, origin, at, false, false, weapon, false])
+	var amount := Duel.damage_of(false, weapon)
+	var total := amount
+	var broken := false
+	# A shot at the picture of a reach that has ended since counts for nothing more.
+	if serial == _claw_serial[victim] and serial != _claw_broken[victim]:
+		_claw_damage[victim] += amount
+		total = _claw_damage[victim]
+		broken = total >= Tuning.CLAW_BREAK
+	if broken:
+		_claw_broken[victim] = serial
+		_claw_broke_at[victim] = _now
+		_claw_anchor[victim] = _states[victim].get("claw_at", at)
+		_claw_credit[victim] = CLAW_CHASE_SLACK
+		if _states[victim].has("claw"):
+			_states[victim].claw = int(_states[victim].claw) & ~7 | CLAW_BROKEN
+	_broadcast("claw_hit", [victim, slot, amount, total, broken, at])

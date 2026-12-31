@@ -7,6 +7,8 @@ const Rig = preload("res://player/climber_arms/arm_rig.gd")
 const Fade = preload("res://player/climber_arms/arm_fade.gd")
 const ModelSet = preload("res://player/body/model_set.gd")
 const Colors = preload("res://player/body/colors.gd")
+const Claw = preload("res://player/climber_arms/arm_claw.gd")
+const Boom = preload("res://player/climber_arms/arm_boom.gd")
 # The set chosen by ModelSet.PLATED.
 const MODEL: PackedScene = preload("res://player/climber_arms/climber_arms_plated.glb") if ModelSet.PLATED else preload("res://player/climber_arms/climber_arms.glb")
 const SOLID := preload("res://player/climber_arms/arm.gdshader")
@@ -24,6 +26,8 @@ const NOZZLE_AIM := Vector3(0.0, 0.78, 0.62)
 const SHADOWS := ["Upper", "Elbow", "Rod", "Knuckle"]
 # A forearm run out past its own length nests three thick stages, stretched from the parts it already has.
 const STRETCHED := 1.0 # metres past FORE_MAX over which the stages grow to full size
+# A claw thrown out: the cable leaves the forearm housing this far past the elbow.
+const MOUTH := 0.45
 # The fade is judged this often; it keeps moving in between. Screen tests are the costly part.
 const JUDGE_EVERY := 0.065
 
@@ -48,7 +52,10 @@ class Limb:
 	var alpha := -1.0
 	var state := -1
 	var wait := INF # seconds since the fade was judged
+	var boom: Boom
+	var lined := false # posed along a thrown claw's line
 
+var claws: Array[Claw] = [Claw.new(), Claw.new()] # filled by the driver
 var _limbs: Array[Limb] = []
 var _marked: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new()] # their finish on an opponent
 var _glow: CanvasLayer
@@ -101,6 +108,10 @@ func _ready() -> void:
 		limb.jet.material_override = fire
 		limb.jet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		limb.root.add_child(limb.jet)
+		# Beside the limb, not in it: the body takes the limb's own nodes out of the tree.
+		limb.boom = Boom.new()
+		limb.boom.name = "Boom" + Rig.SIDES[i]
+		add_child(limb.boom)
 		_limbs.append(limb)
 		limb.root.hide()
 	var marked := Shader.new()
@@ -122,6 +133,7 @@ func set_scheme(index: int, armour := 0) -> void:
 		for material: ShaderMaterial in [limb.solid, limb.faded]:
 			for label: String in colours:
 				material.set_shader_parameter(label, colours[label])
+		limb.boom.paint(colours)
 	for material in _marked:
 		for label: String in colours:
 			material.set_shader_parameter(label, colours[label])
@@ -157,6 +169,21 @@ func clear() -> void:
 		limb.fade.reset()
 		limb.wait = INF
 		limb.state = -1
+		limb.boom.stow()
+		limb.boom.spark.hide()
+	for claw in claws:
+		claw.out = false
+		claw.phase = &"idle"
+		claw.broke_age = 10.0
+
+
+func set_boom_shadow(mode: GeometryInstance3D.ShadowCastingSetting) -> void:
+	for limb in _limbs:
+		limb.boom.set_shadow(mode)
+
+
+func boom(i: int) -> Boom:
+	return _limbs[i].boom
 
 
 ## `poses` are the arms to draw, between two ticks in the game and the solver's own otherwise.
@@ -171,6 +198,19 @@ func present(solver: Solver, screen: Solver.Screen, exhaust_axis: Vector3 = Vect
 		var arm := solver.arms[i] if poses.is_empty() else poses[i]
 		var limb := _limbs[i]
 		limb.arm = arm
+		var claw := claws[i]
+		limb.boom.flash(claw.tip, claw.broke_age)
+		if claw.out:
+			_present_line(limb, arm, claw, screen.enabled)
+			continue
+		if limb.lined:
+			# Back to the arm as it was: everything is written afresh.
+			limb.lined = false
+			limb.body = []
+			limb.claw = []
+			limb.clip = -1.0
+			limb.boom.stow()
+			(limb.parts["Rod"] as MeshInstance3D).show()
 		if not arm.visible:
 			limb.root.hide()
 			limb.fade.reset()
@@ -224,6 +264,60 @@ func present(solver: Solver, screen: Solver.Screen, exhaust_axis: Vector3 = Vect
 				else arm.frame * NOZZLE_AIM.normalized()
 			var from := arm.shoulder + arm.frame * NOZZLE
 			_place(limb.jet, from + out * 0.17, out, arm.frame.x, Vector3(0.1, 0.34, 0.1))
+
+
+# A thrown claw is always solid and drawn at its true depth. Housings and claw keep their size;
+# only the cable between them changes length.
+func _present_line(limb: Limb, arm: Solver.Arm, claw: Claw, own: bool) -> void:
+	var cut := NEAR_CUT if own else 0.0
+	if not limb.lined or cut != limb.cut:
+		limb.lined = true
+		limb.cut = cut
+		limb.clip = 1.0
+		for drawn_with: ShaderMaterial in [limb.solid, limb.faded, limb.depth]:
+			drawn_with.set_shader_parameter(&"z_clip", 1.0)
+			drawn_with.set_shader_parameter(&"near_cut", cut)
+		limb.boom.set_near_cut(cut)
+	limb.root.show()
+	limb.stale = false
+	limb.fade.reset()
+	limb.wait = INF
+	limb.state = -1
+	if limb.material != limb.solid:
+		limb.material = limb.solid
+		for mesh: MeshInstance3D in limb.root.get_children():
+			if mesh != limb.jet:
+				mesh.material_override = limb.solid
+	limb.jet.hide()
+	(limb.parts["Rod"] as MeshInstance3D).hide()
+	var side := arm.frame.x
+	var up := (arm.elbow - arm.shoulder).normalized()
+	var reach := arm.wrist - arm.elbow
+	var length := reach.length()
+	var fore := reach / maxf(length, 0.001)
+	(limb.parts["Knuckle"] as MeshInstance3D).transform = Transform3D(arm.frame, arm.shoulder)
+	_place(limb.parts["Upper"], arm.shoulder, up, side)
+	_place(limb.parts["Elbow"], arm.elbow, fore, side)
+	_place(limb.parts["Sleeve"], arm.elbow, fore, side)
+	_place(limb.parts["Middle"], arm.elbow + fore * clampf((length - Rig.SECTION) * 0.5, 0.0, 0.2), fore, side)
+	var strut := arm.shoulder - arm.mount
+	_place(limb.parts["Carrier"], arm.mount, strut.normalized(), side, Vector3(1.0, strut.length(), 1.0))
+	_place(limb.parts["Wrist"], arm.wrist, arm.normal, side)
+	for j in 3:
+		var offset := Solver.claw_offset(arm.normal, j, Solver.TIP_RADIUS, 0.0)
+		var shut := Rig.prong(arm.wrist, arm.normal, offset, Claw.CLOSED_REACH, 0.1)
+		var spread := Rig.prong(arm.wrist, arm.normal, offset, -1.0, 0.0)
+		for part in 2:
+			var mesh := limb.toes[j] if part == 0 else limb.pads[j]
+			var from := shut[part].lerp(spread[part], claw.open)
+			var span := shut[part + 1].lerp(spread[part + 1], claw.open) - from
+			_place(mesh, from, span.normalized(), arm.normal.cross(span), Vector3(1.0, span.length(), 1.0))
+	# The cable runs from inside the housing to the back of the claw's hub.
+	var back := arm.wrist + arm.normal * 0.05
+	if (back - arm.elbow).dot(fore) > MOUTH:
+		limb.boom.draw(arm.elbow + fore * MOUTH, back, claw.sag)
+	else:
+		limb.boom.stow()
 
 
 # Whether a ball round the whole arm reaches into the view.

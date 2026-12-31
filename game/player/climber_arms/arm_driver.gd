@@ -6,6 +6,9 @@ const View = preload("res://player/climber_arms/arm_view.gd")
 const Tuning = preload("res://core/tuning.gd")
 const Fade = preload("res://player/climber_arms/arm_fade.gd")
 const Impacts = preload("res://player/climber_arms/arm_impacts.gd")
+const Claw = preload("res://player/climber_arms/arm_claw.gd")
+# The owner's thrown arm leaves from below the view's corner on its side: right, up, back of the eye.
+const OWN_ROOT := Vector3(0.5, -0.5, -0.42)
 
 ## A claw stopped dead on a wall: once per climbing pull and once per transfer bite. For sound and effects.
 signal claw_planted(point: Vector3, normal: Vector3, speed: float)
@@ -39,6 +42,7 @@ var _shown_eye := Transform3D.IDENTITY
 var _shown_fov := 0.0
 var _shown_opponents: Array[Rect2] = []
 var _shown_rest := false # the resting pose is already on the meshes
+var claw_source: Object # stands in for the climber in tests
 
 
 static func create(player: CharacterBody3D) -> void:
@@ -85,6 +89,7 @@ func _physics_process(delta: float) -> void:
 			reset()
 		return
 	_view.show()
+	_read_claws()
 	_pose.feet = player.global_position
 	_pose.body_basis = player.global_basis
 	_pose.height = Tuning.CROUCH_HEIGHT if player.crouched else Tuning.STAND_HEIGHT
@@ -157,9 +162,12 @@ func _process(delta: float) -> void:
 	if not _view.visible or _tick < 0:
 		return
 	var eye := _camera.get_camera_transform()
-	if _resting and _shown_rest and eye == _shown_eye and _camera.fov == _shown_fov and _opponents == _shown_opponents and _view.settled():
+	var thrown := false
+	for claw in _view.claws:
+		thrown = thrown or claw.out or claw.broke_age < 0.5
+	if not thrown and _resting and _shown_rest and eye == _shown_eye and _camera.fov == _shown_fov and _opponents == _shown_opponents and _view.settled():
 		return
-	_shown_rest = _resting
+	_shown_rest = _resting and not thrown
 	_shown_eye = eye
 	_shown_fov = _camera.fov
 	_shown_opponents = _opponents
@@ -170,8 +178,51 @@ func _process(delta: float) -> void:
 		weight = Engine.get_physics_interpolation_fraction()
 	for i in 2:
 		Solver.blend_pose(_drawn[i], _from[i], _to[i], weight, _from_eye, _to_eye, eye)
+		var claw := _view.claws[i]
+		if claw.out:
+			claw.blend(Engine.get_physics_interpolation_fraction())
+			var side := -1.0 if i == 0 else 1.0
+			var frame: Basis = eye.basis if _player.is_local else _player.global_basis
+			var root := eye * (OWN_ROOT * Vector3(side, 1.0, 1.0)) if _player.is_local else _claw_root(i)
+			claw.pose(_drawn[i], root, frame, i, delta)
+			_drawn[i].mount = root - frame.y * 0.2
+		else:
+			claw.broke_age += delta
 	var exhaust := -_pose.velocity.normalized() if _pose.velocity.length_squared() > 0.1 else Vector3.DOWN
 	_view.present(_solver, _render_screen, exhaust, _drawn, _opponents, delta)
+
+
+# The climber's claws this tick. The local one is asked of its controller, an opponent's of itself.
+func _read_claws() -> void:
+	var source := claw_source
+	if source == null:
+		var first: Object = _player.wall_climber if _player.is_local else _player
+		var second: Object = _player if _player.is_local else _player.wall_climber
+		source = first if first.has_method(&"claw_out") else (second if second.has_method(&"claw_out") else null)
+	for i in 2:
+		var claw := _view.claws[i]
+		var held := claw.out and claw.holding()
+		claw.read(source, i)
+		if claw.out and claw.holding() and not held:
+			claw.surface = _surface_at(claw.tip)
+
+
+# The wall under a claw that has just latched, so its toes lie flat on it.
+func _surface_at(tip: Vector3) -> Vector3:
+	var way := (tip - (_player.global_position + Vector3.UP)).normalized()
+	var query := PhysicsRayQueryParameters3D.create(tip - way * 0.4, tip + way * 0.4, Tuning.LEVEL_MASK)
+	var hit := _player.get_world_3d().direct_space_state.intersect_ray(query)
+	if hit.is_empty() or (hit.normal as Vector3).dot(way) > -0.2:
+		return Vector3.ZERO
+	return hit.normal
+
+
+# Where the hit capsule starts, on the drawn body.
+func _claw_root(i: int) -> Vector3:
+	var source: Object = claw_source if claw_source != null else _player
+	if source.has_method(&"claw_root"):
+		return source.claw_root(i)
+	return Claw.shoulder(_player.view_position(), _player.global_basis, _player.crouched, i)
 
 
 # Only an opponent the eye can really see may fade an arm, so the fade never gives one away.

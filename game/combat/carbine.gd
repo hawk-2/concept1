@@ -7,6 +7,7 @@ const Tuning = preload("res://core/tuning.gd")
 const PlayerCommand = preload("res://player/player_command.gd")
 const RifleView = preload("res://combat/rifle_view.gd")
 const ShotEffects = preload("res://combat/shot_effects.gd")
+const ClawHits = preload("res://combat/claw_hits.gd")
 const Weapon = Tuning.Weapon
 const HOLSTER_SHARE := 0.34
 const RAISE_SHARE := 0.30
@@ -333,8 +334,16 @@ func _show_shot(origin: Vector3, direction: Vector3, shooter: RID, kind: int) ->
 	var end := origin + direction * float(Tuning.WEAPONS[kind].range)
 	var ray := PhysicsRayQueryParameters3D.create(origin, end, Tuning.SHOT_MASK, [shooter])
 	var hit := get_world_3d().direct_space_state.intersect_ray(ray)
+	# An opponent's claw is no physics body: a shot it stops draws no mark on the wall behind.
+	var claw := _claw_struck(origin, end if hit.is_empty() else hit["position"])
 	if kind == Weapon.KNIFE or kind == Weapon.KNIFE_HEAVY:
-		if not hit.is_empty():
+		if claw.is_finite():
+			view.knife_landed()
+			if effects != null:
+				effects.melee_impact(claw, -direction)
+			if audio:
+				audio.knife_hit(claw, true)
+		elif not hit.is_empty():
 			view.knife_landed()
 			if effects != null:
 				effects.melee_impact(hit["position"], hit["normal"])
@@ -343,7 +352,9 @@ func _show_shot(origin: Vector3, direction: Vector3, shooter: RID, kind: int) ->
 				var level: bool = (hit["collider"] as CollisionObject3D).collision_layer & Tuning.LEVEL_MASK
 				audio.knife_hit(hit["position"], not level)
 		return
-	if not hit.is_empty():
+	if claw.is_finite():
+		end = claw
+	elif not hit.is_empty():
 		end = hit["position"]
 		if (hit["collider"] as CollisionObject3D).collision_layer & Tuning.LEVEL_MASK:
 			if effects != null:
@@ -356,6 +367,21 @@ func _show_shot(origin: Vector3, direction: Vector3, shooter: RID, kind: int) ->
 		return
 	_unshown.append(end)
 	_unshown.append(direction)
+
+
+# Where the line meets a claw some other climber has out, or INF.
+func _claw_struck(origin: Vector3, end: Vector3) -> Vector3:
+	for other in get_tree().get_nodes_in_group(&"fighters"):
+		if other == owner or other.is_local or not other.alive or other.rig != other.Rig.CLIMBER:
+			continue
+		var sides := int(other.claw_out(0)) | int(other.claw_out(1)) << 1
+		if sides == 0 or other.claw_phase(0) == &"broken" or other.claw_phase(1) == &"broken":
+			continue
+		var at := ClawHits.entry(other.global_position, other.yaw, other.crouched, sides,
+			other.claw_tip(0 if sides & 1 else 1), origin, end)
+		if at.is_finite():
+			return at
+	return Vector3.INF
 
 
 ## Called once the camera and rifle are posed, so the tracer starts at the muzzle on screen.

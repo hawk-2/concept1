@@ -6,7 +6,7 @@ const PlayerCommand = preload("res://player/player_command.gd")
 const Tuning = preload("res://core/tuning.gd")
 const CyberLayout = preload("res://arena/maps/cyber_layout.gd")
 const DELTA := 1.0 / 60.0
-const STEP_LIMIT := 0.36 # the fastest move is 18 m/s, 0.3 m a tick
+const STEP_LIMIT := 0.42 # the fastest move is a pull that climbs and rounds an edge at once: 23.4 m/s, 0.39 m a tick
 const STAND := Tuning.STAND_HEIGHT * 0.5
 # What the sampled sweep still finds: one-tick dips on landing, snug spots between two boxes.
 const TOTAL_ALLOWED := 220

@@ -64,12 +64,18 @@ function modes(t, partials) {
 	return sample;
 }
 
-// The weight under an impact: a saturated sine dropping from hz0 to hz1, where it stays.
+// Noise with a corner near `hz`, the same for the same t: smooth between random points 1 / (2 * hz) apart.
+function rough(t, hz, salt) {
+	const at = t * 2 * hz, index = Math.floor(at), mix = at - index, ease = mix * mix * (3 - 2 * mix);
+	const point = i => ((Math.imul(i + salt * 7919, 2654435761) ^ Math.imul(i, 40503)) >>> 0) / 2147483648 - 1;
+	return point(index) * (1 - ease) + point(index + 1) * ease;
+}
+
+// The weight under an impact: a burst of low noise from hz0 down to hz1's octave. No tone falls in it.
 function thump(t, hz0, hz1, decay, drive = 2.5) {
 	if (t < 0) return 0;
-	const u = Math.min(t, 2 * decay);
-	const phase = hz0 * u + (hz1 - hz0) * u * u / (4 * decay) + hz1 * (t - u);
-	return Math.tanh(drive * Math.sin(tau * phase)) / Math.tanh(drive) * Math.exp(-t / decay);
+	const body = 1.1 * rough(t, hz0, 1) * Math.exp(-t / (decay * 0.5)) + 1.3 * rough(t, hz1 * 1.6, 2);
+	return Math.tanh(drive * body) / Math.tanh(drive) * Math.min(1, t / 0.001) * Math.exp(-t / decay);
 }
 
 // A partial whose pitch falls from hz0 to hz1.
@@ -80,14 +86,11 @@ function chirp(t, hz0, hz1, settle, decay, gain) {
 }
 
 const SAW = [1, 0.5, 0.3, 0.18];
-// A motor tone gliding from hz0 to hz1 over its run.
-function motor(t, run, hz0, hz1, harmonics = SAW) {
+// A geared motor at about the mean of hz0 and hz1: rough noise chopped by its teeth. It holds its pitch.
+function motor(t, run, hz0, hz1) {
 	if (t < 0) return 0;
-	const u = Math.min(t, run);
-	const phase = hz0 * u + (hz1 - hz0) * u * u / (2 * run) + hz1 * (t - u);
-	let sample = 0;
-	for (let index = 0; index < harmonics.length; index++) sample += harmonics[index] * Math.sin(tau * (index + 1) * phase);
-	return sample;
+	const hz = (hz0 + hz1) / 2, tooth = Math.exp(-((t * hz) % 1) * 3);
+	return 2.2 * tooth * (0.7 * rough(t, hz * 6, 3) + 0.5 * rough(t, hz * 2.3, 4));
 }
 
 // Bursts that each begin at one of the given times.
@@ -136,8 +139,12 @@ function write(file, data) {
 	fs.writeFileSync(path.join(output, file + ".wav"), buffer);
 }
 
+// The cues build_military.js owns: the older scripts still draw them, and are not written.
+const MILITARY = [/^gun\/shot_(\d|brick|concrete|steel)$/, /^gun\/remote_(\d|brick|concrete|steel)$/, /^gun\/shot_tail$/, /^gun\/sniper_(\d|brick|concrete|steel)$/, /^gun\/sniper_remote_(\d|brick|concrete|steel)$/, /^gun\/pistol_(\d|brick|concrete|steel)$/, /^gun\/pistol_remote_(\d|brick|concrete|steel)$/, /^gun\/impact_(\d|brick|concrete|steel)$/, /^gun\/casing_(\d|brick|concrete|steel)$/, /^gun\/knife_(\d|brick|concrete|steel)$/, /^gun\/knife_armour_(\d|brick|concrete|steel)$/, /^gun\/knife_wall_(\d|brick|concrete|steel)$/, /^gun\/knife_heavy_armour_(\d|brick|concrete|steel)$/, /^gun\/knife_heavy_wall_(\d|brick|concrete|steel)$/, /^feedback\/hit_(\d|brick|concrete|steel)$/, /^feedback\/headshot$/, /^feedback\/eliminated$/, /^feedback\/knife_heavy_kill$/, /^feedback\/hurt$/, /^feedback\/death$/, /^feedback\/step_(\d|brick|concrete|steel)$/, /^feedback\/jump$/, /^feedback\/land$/, /^jetpack\/thud$/, /^feedback\/catch$/, /^feedback\/scrape$/, /^feedback\/dash$/, /^feedback\/leap$/, /^climber\/claw_(\d|brick|concrete|steel)_(\d|brick|concrete|steel)$/, /^climber\/servo_(\d|brick|concrete|steel)$/, /^climber\/reach$/, /^climber\/snap_back$/, /^climber\/transfer_hit$/, /^climber\/release$/, /^climber\/settle$/, /^climber\/corner$/, /^climber\/mantle$/, /^jetpack\/sputter$/, /^jetpack\/cough$/, /^jetpack\/recharge$/, /^jetpack\/shift$/, /^claw\/fire$/, /^claw\/latch$/, /^claw\/break$/, /^claw\/miss$/, /^claw\/cable_loop$/, /^claw\/reel_loop$/];
+
 // `make` draws its own noise and returns the sample at t seconds (and, for loops, the sample index).
-function render(name, seconds, make, { loop = false, peak = -1.5, rms = 0, fade = 0.006, seed = 1 } = {}) {
+function render(name, seconds, make, { loop = false, peak = -1.5, rms = 0, fade = 0.006, seed = 1, military = false } = {}) {
+	if (!military && MILITARY.some(pattern => pattern.test(name))) return;
 	const length = Math.round(seconds * rate);
 	const data = new Float64Array(length);
 	const sample = make(random(seed));

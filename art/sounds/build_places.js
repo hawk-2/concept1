@@ -7,15 +7,15 @@ const env = (t, decay, attack = 0.0005, at = 0) => t < at ? 0 : (1 - Math.exp(-(
 // ─── Ambience beds: 8 s loops, so every tone and swell is a multiple of 1/8 Hz ─
 const BED = 8;
 
-// Concrete: wind gusting between slabs, a thin whistle at their edges and a far industrial drone.
+// Concrete: distant wind between slabs, all of it low, over a far industrial drone.
 render("environment/concrete_bed", BED, (next) => {
 	const white = cyclic_noise(BED * rate, next);
-	const wind = cyclic(white, band(380, 0.7)), body = cyclic(white, low(120)), whistle = cyclic(white, band(940, 9));
+	const first = low(260), second = low(260);
+	const wind = cyclic(white, x => second(first(x)));
 	const lfo = (t, hz, at) => 0.5 + 0.5 * Math.sin(tau * hz * t + at);
-	return (t, i) => wind[i] * (0.2 + 0.22 * lfo(t, 0.25, 0) * lfo(t, 0.125, 1))
-		+ whistle[i] * 0.07 * lfo(t, 0.125, 4) ** 3 + body[i] * 0.16
-		+ (0.11 * Math.sin(tau * 46 * t) + 0.09 * Math.sin(tau * 46.5 * t) + 0.04 * Math.sin(tau * 69.25 * t)
-			+ 0.02 * Math.sin(tau * 92.5 * t)) * (0.8 + 0.2 * lfo(t, 0.375, 2));
+	return (t, i) => wind[i] * (0.07 + 0.08 * lfo(t, 0.25, 0) * lfo(t, 0.125, 1))
+		+ (0.11 * Math.sin(tau * 46 * t) + 0.09 * Math.sin(tau * 46.5 * t) + 0.05 * Math.sin(tau * 69.25 * t)
+			+ 0.05 * Math.sin(tau * 92.5 * t) + 0.03 * Math.sin(tau * 138.5 * t)) * (0.8 + 0.2 * lfo(t, 0.375, 2));
 }, { loop: true, peak: -3, seed: 300 });
 
 // Grid: a mains hum from the lit edges and faint data ticks, with hardly any air.
@@ -106,16 +106,16 @@ render("gun/knife_idle", 2, () => (t) => Math.sin(tau * 180 * t) + 0.8 * Math.si
 	+ 0.3 * Math.sin(tau * 360 * t) + (0.1 + 0.05 * Math.sin(tau * 3 * t)) * Math.sin(tau * 1440 * t),
 	{ loop: true, peak: -6, seed: 330 });
 
-// A charge rising until the blade lands, `seconds` long: a whine climbing from hz0 to hz1 and a crackle thickening.
+// A charge until the blade lands, `seconds` long: arcing that thickens and swells over a mains buzz. No whine climbs.
 function charge(name, seconds, seed, hz0, hz1, peak) {
 	render("gun/" + name, seconds + 0.03, (next) => {
-		const spark = high(3000);
+		const spark = high(3000), arc = band(hz1, 0.9);
 		return (t) => {
 			const white = next(), u = Math.min(t / seconds, 1);
-			const phase = tau * (hz0 * t + (hz1 - hz0) * seconds * u ** 3 / 3 + (hz1 - hz0) * Math.max(t - seconds, 0));
 			const swell = u * u * (t < seconds ? 1 : Math.max(0, 1 - (t - seconds) / 0.03));
 			const crackle = Math.abs(Math.sin(tau * (30 * t + 120 * t * t / seconds))) ** 12;
-			return swell * (Math.sin(phase) + 0.45 * Math.sin(2.01 * phase) + 0.2 * Math.sin(3.03 * phase) + spark(white) * crackle * 1.4);
+			return swell * (0.35 * Math.sign(Math.sin(tau * 118 * t)) * (0.5 + 0.5 * crackle) + arc(white) * crackle * 3
+				+ spark(white) * crackle * 1.4 + 0.2 * Math.sin(tau * hz0 * 0.5 * t));
 		};
 	}, { seed, peak, fade: 0.012 });
 }

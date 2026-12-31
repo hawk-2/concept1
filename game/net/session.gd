@@ -14,6 +14,8 @@ signal health_changed(slot: int, hp: int)
 signal hit_confirmed(victim_slot: int, killed: bool, head: bool)
 signal damaged(from_pos: Vector3, amount: int, head: bool)
 signal eliminated(victim_slot: int, killer_slot: int)
+## A shot struck a climber's claw or arm: amount of this shot, total on this reach. broken ends the reach.
+signal claw_hit(victim_slot: int, shooter_slot: int, amount: int, total: int, broken: bool, at: Vector3)
 signal ammo_synced(ammo: int, weapon: int)
 
 const Server = preload("res://server/duel_server.gd")
@@ -25,17 +27,22 @@ const TunnelWatchdog = preload("res://net/tunnel_watchdog.gd")
 const SERVER_SCENE := "res://server/dedicated.tscn"
 const LOOPBACK := "127.0.0.1"
 const STATE_INTERVAL := 1.0 / 30.0
+# Uncapped, a headless server loops about 145 times a second and uses up a shared CPU's allowance.
+const SERVER_FPS := 60
+# State relays are latest-only: none is added behind this much unsent data.
+const RELAY_BACKLOG := 4096
 const CONNECT_TIMEOUT_MS := 10000
 # A sleeping server takes about 30 s to wake.
 const RETRY_WINDOW_MS := 45000
 const WAKING_AFTER_MS := 3000
 # Raise when old and new builds can no longer play together.
-const PROTOCOL := 6
+# 7: the climber's faster floors, long claws and claw hits.
+const PROTOCOL := 7
 # Raw packets, so the RPC list stays the same as in builds without a version check.
 const HELLO := 1
 const PING := 2
 const PONG := 3
-const PRIMARY := 4 # Optional in protocol 6, sent before HELLO and when changed.
+const PRIMARY := 4 # Optional, sent before HELLO and when changed.
 # Optional too, and ignored by builds without it: a client sends its armour, the server passes on the other's.
 const ARMOUR := 5
 const HELLO_TIMEOUT_MS := 4000
@@ -139,6 +146,7 @@ func _start_server(args: Dictionary) -> void:
 		get_tree().quit(1)
 		return
 
+	Engine.max_fps = SERVER_FPS
 	protocol = str(args.get("protocol", str(PROTOCOL))).to_int()
 	if _local_server or args.has("practice"):
 		_server = Rooms.create_room(self, args)
@@ -651,7 +659,7 @@ func _equip(weapon: int) -> void:
 func send_fire(origin: Vector3, dir: Vector3, weapon: int = 0) -> void:
 	if not _can_send() or match_state.phase != "playing" or not Tuning.WEAPONS.has(weapon):
 		return
-	# Older protocol 6 servers still need equip before the first shot.
+	# A server that was not told the primary needs equip before the first shot.
 	if _sent_weapon == -1 and weapon in Duel.PRIMARIES:
 		_equip(weapon)
 	var seq := 0
@@ -700,7 +708,7 @@ func _send_event(peer_id: int, event: String, args: Array) -> void:
 
 
 func _relay_state(peer_id: int, slot: int, match_id: int, life_id: int, state: Dictionary) -> void:
-	if _peer_is_open(peer_id):
+	if _peer_is_open(peer_id) and _peer.get_peer(peer_id).get_current_outbound_buffered_amount() < RELAY_BACKLOG:
 		_receive_state.rpc_id(peer_id, slot, match_id, life_id, state)
 
 
@@ -783,6 +791,8 @@ func _event(event: String, args: Array) -> void:
 			shot_fired.emit(args[0], args[1], args[2], args[3], args[4], args[5], args[6])
 		"hit":
 			hit_confirmed.emit(args[0], args[1], args[2])
+		"claw_hit":
+			claw_hit.emit(args[0], args[1], args[2], args[3], args[4], args[5])
 		"damaged":
 			damaged.emit(args[0], args[1], args[2])
 		"eliminated":

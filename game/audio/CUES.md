@@ -2,14 +2,44 @@
 
 Files are under `res://audio/`, ending `.wav`. "State" means MoveAudio derives it from the player.
 
+## Where a sound is heard from (`spatial.gd`)
+Your own sounds are flat (centred). Everything from the opponent or the world is an `AudioStreamPlayer3D` at its
+source, panned at full width, thinned by inverse distance. What a stereo pan cannot tell is a filter bus, chosen
+when a cue starts (running loops: every 0.1 s):
+
+| Bus | When | Filter |
+|---|---|---|
+| Blocked | level geometry between the camera and the source | low-pass 750 Hz, -7 dB |
+| Behind | more than 105 degrees off straight ahead | low-pass 2.2 kHz |
+| Below | more than 30 degrees under | low-pass 1.1 kHz |
+| Above | more than 30 degrees over | high-pass 450 Hz |
+
+Hurt stays a left/right pan made from the server's angle, muffled when the shot came from behind.
+
+## The opponent's hands and the long claw (`feedback/move_audio.gd`)
+The match voices only their shots, so their switch, draw and reload are read off the body (`weapon`, FLAG_RELOAD).
+Their sniper's bolt follows the shot in gun_audio.gd. Their going down is feedback/death.
+
+The long claw is read from `claw_phase(side)` and `claw_tip(side)` (side 0 or 1) on `player.wall_climber`, else on the
+player; nothing happens until one has them. A phase may be a name or its number: idle, flying, latched, reeling,
+retracting, broken. Fire (claw/fire, cable_loop while flying), latch (claw/latch), reel in (claw/reel_loop), miss
+(flying to retracting: claw/miss), break (claw/break). The opponent's are at the claw tip, yours flat.
+
+## Menus, death and return
+| Cue | File | Trigger |
+|---|---|---|
+| Menu move, confirm, back | ui/{move,confirm,back} | ui_audio.gd: any button; needs `attach(get_tree())` in main.gd |
+| Own death | feedback/own_death | state: not alive (move_audio.gd); the opponent's is feedback/death |
+| Respawn | feedback/respawn | state: alive again after a death |
+
 ## Jetpack (`feedback/move_audio.gd`)
 | Cue | File | Trigger |
 |---|---|---|
 | Ignite | feedback/ignite | state: boost begins |
-| Start | feedback/start | state: flight begins |
-| Burn loop | feedback/hover | state: flying; follows thrust and speed |
+| Start | feedback/ignite | state: flight begins |
+| Engine loop | feedback/hover | state: flying, and only then; pitch and level follow speed; in 0.08 s, out 0.15 s |
 | Afterburner loop | feedback/boost | state: boosting |
-| Brake loop | jetpack/brake_loop | state: `jetpack.braking` while flying (own player); the burner dips 4 dB under it |
+| Brake loop | jetpack/brake_loop | state: `jetpack.braking` while flying (own player); the engine dips 4 dB and sags in pitch under it |
 | Cut-out | jetpack/cutout | state: flight ends or death |
 | Booster shift | jetpack/shift | call `booster_shift()` |
 | Empty | jetpack/sputter | state: boost stops with no fuel |
@@ -174,3 +204,28 @@ var braking: bool: # level or vertical motion is shedding its speed before thrus
 
 Until then both read as absent: no brake is heard and no start coughs, and nothing else changes.
 `tests/feedback_test.gd` counts the loop voices: with the brake there are four (`move._shots.size() + 4`); the knife's hum is a fifth, made when the knife is first in hand.
+
+## Loudness (RMS dBFS as played, before the direction filter; "-" is out of range)
+
+| Cue | Own | 5 m | 20 m | 50 m | 100 m | range m |
+|---|---|---|---|---|---|---|
+| Rifle shot | -24 | -19 | -23 | -32 | -41 | 260 |
+| Sniper shot | -22 | -19 | -20 | -25 | -33 | 360 |
+| Pistol shot | -28 | -22 | -30 | -40 | -50 | 200 |
+| Knife slash | -31 | -26 | -47 | - | - | 28 |
+| Bullet impact |  | -26 | -39 | -52 | - | 90 |
+| Blade on armour |  | -28 | -45 | - | - | 40 |
+| Footstep | -39 | -29 | - | - | - | 20 |
+| Heavy landing | -31 | -22 | -36 | -52 | - | 70 |
+| Engine, cruising | -41 | -29 | -42 | -53 | -70 | 120 |
+| Claw strike | -32 | -21 | -36 | -52 | - | 70 |
+| Dash | -36 | -25 | -39 | -55 | - | 70 |
+| Reload step | -29 | -24 | -41 | - | - | 45 |
+| Weapon draw lock | -34 | -28 | -46 | - | - | 35 |
+| Claw fire | -33 | -17 | -31 | -44 | - | 90 |
+| Claw latch | -33 | -17 | -31 | -45 | - | 80 |
+| Cable break | -33 | -17 | -30 | -42 | -63 | 110 |
+| Fall of a body |  | -18 | -32 | -45 | - | 90 |
+| Hit tick | -24 |  |  |  |  |  |
+| Headshot | -24 |  |  |  |  |  |
+| Kill | -20 |  |  |  |  |  |

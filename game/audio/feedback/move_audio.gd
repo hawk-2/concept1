@@ -5,6 +5,9 @@ extends Node3D
 const Player = preload("res://player/player.gd")
 const Tuning = preload("res://core/tuning.gd")
 const Place = preload("res://audio/place.gd")
+const Spatial = preload("res://audio/spatial.gd")
+const GunAudio = preload("res://audio/gun_audio.gd")
+const Assembly = preload("res://combat/weapons/assembly.gd")
 const SOUND := "res://audio/"
 const STEP_SPACING := PI / 1.9
 const SCRAPE_SPACING := 1.55
@@ -20,8 +23,17 @@ const CORNER_TURN := 0.35 # radians between two faces for the body to be turning
 const SETTLE_GAP := 0.15 # settles closer together than this are one arrival
 const EMPTY_FUEL := 0.05
 const FULL_BOOST := 1.8 # seconds of boost that empty the tank
-const BURN_DB := -28.0 # the own burner; the loop files are normalized to their peaks
-const BURN_REMOTE_DB := -18.0
+const BURN_DB := -29.0 # the own engine at a middling speed; the loop files are normalized to their peaks
+const BURN_REMOTE_DB := -23.0 # before distance thins it
+const BURN_SLOW_DB := -9.0 # added hanging still
+const BURN_FAST_DB := 3.0 # added at top speed
+const BURN_SLOW_PITCH := 0.75
+const BURN_FAST_PITCH := 1.3
+const BURN_ATTACK := 0.08
+const BURN_RELEASE := 0.15
+const BRAKE_SAG := 0.07 # share of its pitch the engine loses under a brake
+# Level flight together with a full dive: the most speed the jetpack makes by itself.
+const TOP_SPEED_SQUARED := Tuning.FLIGHT_SPEED * Tuning.FLIGHT_SPEED + Tuning.FLIGHT_DESCEND_SPEED * Tuning.FLIGHT_DESCEND_SPEED
 const AFTERBURNER_DB := -25.0
 const AFTERBURNER_REMOTE_DB := -10.0
 const PULL_DB := -30.0
@@ -32,35 +44,49 @@ const HANG_NORMAL_Y := -0.7 # a held face pointing this far down is a deck or ce
 const HANG_CREAK := 2.4 # seconds of hanging without a strike between creaks
 const HANG_PITCH := 0.88 # the claws sound lower overhead
 const HUM_DB := -34.0 # the powered knife at rest: barely there
+const RELOAD_AT: Array[float] = [0.12, 0.56, 0.875] # shares of a reload at which its steps are heard from away
+const AIM_EVERY := 0.1 # seconds between fresh looks at where a running loop is heard from
+const CABLE_DB := -20.0
+const CABLE_REMOTE_DB := -8.0
+const DEATH_DB := -8.0
+const CLAW_PHASES: Array[String] = ["idle", "flying", "latched", "reeling", "retracting", "broken"]
 
 enum Cue { STEP, JUMP, LAND, THUD, CATCH, SCRAPE, DASH, LEAP, START, IGNITE, CUTOUT, SHIFT, SPUTTER, RECHARGE,
 	RELEASE, CORNER, MANTLE, REACH, SNAP_BACK, TRANSFER_HIT, SETTLE, SERVO, CLAW, COUGH,
-	SLAP, LOAD, CREAK, HANG_DROP }
+	SLAP, LOAD, CREAK, HANG_DROP, RELOAD, SWITCH, DRAW, CLAW_FIRE, CLAW_LATCH, CABLE_BREAK, CLAW_MISS }
 enum Surface { BRICK, CONCRETE, STEEL }
 
 # One file per Cue, under res://audio, without the ending; empty where a set of variations stands in.
 const CUE_FILES := ["", "feedback/jump", "feedback/land", "jetpack/thud", "feedback/catch", "feedback/scrape",
-	"feedback/dash", "feedback/leap", "feedback/start", "feedback/ignite", "jetpack/cutout", "jetpack/shift",
+	"feedback/dash", "feedback/leap", "feedback/ignite", "feedback/ignite", "jetpack/cutout", "jetpack/shift",
 	"jetpack/sputter", "jetpack/recharge", "climber/release", "climber/corner", "climber/mantle",
 	"climber/reach", "climber/snap_back", "climber/transfer_hit", "climber/settle", "", "", "jetpack/cough",
-	"", "", "climber/hang_creak", "climber/hang_drop"]
+	"", "", "climber/hang_creak", "climber/hang_drop", "", "", "",
+	"claw/fire", "claw/latch", "claw/break", "claw/miss"]
 const STEP_FILES := ["feedback/step_0", "feedback/step_1", "feedback/step_2"]
 const SERVO_FILES := ["climber/servo_0", "climber/servo_1", "climber/servo_2"]
 const CLAW_FILES := ["climber/claw_brick_0", "climber/claw_brick_1", "climber/claw_brick_2",
 	"climber/claw_concrete_0", "climber/claw_concrete_1", "climber/claw_concrete_2",
 	"climber/claw_steel_0", "climber/claw_steel_1", "climber/claw_steel_2"]
 const HANG_FILES := ["climber/hang_load_0", "climber/hang_load_1", "climber/hang_load_2"]
-const LOOP_FILES := ["feedback/hover", "feedback/boost", "climber/pull_loop", "jetpack/brake_loop", "gun/knife_idle"]
+const LOOP_FILES := ["feedback/hover", "feedback/boost", "climber/pull_loop", "jetpack/brake_loop", "gun/knife_idle",
+	"claw/cable_loop", "claw/reel_loop"]
+const DEATH_FILE := "feedback/death" # somebody else going down
+const OWN_DEATH_FILE := "feedback/own_death"
+const RESPAWN_FILE := "feedback/respawn"
+const OWN_DEATH_DB := -14.0
+const RESPAWN_DB := -18.0
+const RESPAWN_REMOTE_DB := -9.0
 # Flat voices for the own player are quieter than the positional ones, which thin out with distance.
 const LOCAL_GAINS := [-23.0, -23.0, -21.0, -18.0, -23.0, -27.0, -22.0, -22.0, -24.0, -22.0, -22.0, -22.0, -23.0,
 	-27.0, -26.0, -22.0, -23.0, -27.0, -20.0, -17.0, -25.0, -25.0, -19.0, -21.0,
-	-28.0, -20.0, -28.0, -20.0]
+	-28.0, -20.0, -28.0, -20.0, -28.0, -28.0, -28.0, -20.0, -19.0, -19.0, -23.0]
 const REMOTE_GAINS := [-15.0, -16.0, -15.0, -12.0, -15.0, -18.0, -14.0, -14.0, -16.0, -12.0, -13.0, -14.0, -16.0,
 	-20.0, -17.0, -14.0, -15.0, -18.0, -13.0, -10.0, -16.0, -17.0, -12.0, -15.0,
-	-20.0, -13.0, -20.0, -13.0]
-const RANGES := [20.0, 20.0, 25.0, 30.0, 24.0, 23.0, 32.0, 30.0, 32.0, 45.0, 35.0, 30.0, 30.0, 20.0, 22.0, 28.0,
-	28.0, 32.0, 32.0, 40.0, 30.0, 20.0, 32.0, 30.0,
-	32.0, 32.0, 22.0, 30.0]
+	-20.0, -13.0, -20.0, -13.0, -10.0, -10.0, -11.0, -8.0, -7.0, -6.0, -12.0]
+const RANGES := [35.0, 30.0, 45.0, 70.0, 60.0, 50.0, 70.0, 70.0, 90.0, 90.0, 70.0, 60.0, 60.0, 20.0, 40.0, 50.0,
+	50.0, 60.0, 60.0, 90.0, 55.0, 35.0, 70.0, 50.0,
+	60.0, 70.0, 40.0, 55.0, 45.0, 35.0, 35.0, 90.0, 80.0, 110.0, 60.0]
 
 @export var is_local := true
 
@@ -80,6 +106,16 @@ var _afterburner: Node
 var _pull: Node
 var _brake: Node
 var _enabled: bool
+var _cables: Array = [null, null] # a claw's paying-out loop by side, made at its first reach
+var _reels: Array = [null, null]
+var _claw_was: Array[String] = ["idle", "idle"]
+var _death: Node # the body's collapse, made at the first one
+var _respawn: Node
+var _down: bool # died, and not yet seen alive again; reset() leaves it, since a spawn resets
+var _due: Array[Dictionary] = [] # the opponent's reload steps and draw pieces still to come
+var _last_weapon := -1
+var _last_reload: bool
+var _aim_left: float
 var _tracking: bool
 var _alive := true
 var _clock: float # seconds of updates since the voices were built
@@ -91,7 +127,7 @@ var _last_flying: bool
 var _last_boost: bool
 var _last_fuel := 1.0
 var _boost_time: float
-var _thrust: float # 0 hanging still, 1 working hard; eased
+var _thrust: float # the flying body's speed as a share of the top speed; eased
 var _fall_speed: float
 var _landing_cooldown: float
 var _bob_side: int
@@ -145,6 +181,10 @@ func reset() -> void:
 	_last_fuel = 1.0
 	_refused = -1
 	_thrust = 0.0
+	_last_weapon = -1
+	_last_reload = false
+	_due.clear()
+	_claw_was = ["idle", "idle"]
 	_cancel()
 	if not _enabled:
 		return
@@ -159,6 +199,12 @@ func reset() -> void:
 	_braking = false
 	_knife_held = false
 	_hum_gain = 0.0
+	for voice: Variant in _cables + _reels:
+		if voice != null:
+			voice.stop()
+	# The collapse is left to ring: a match can be reset while it sounds.
+	if _respawn != null:
+		_respawn.stop()
 	if _hum != null:
 		_hum.stop()
 
@@ -172,14 +218,23 @@ func update(player: Player, delta: float) -> void:
 	if not player.alive:
 		if _tracking and _last_flying:
 			_cue(Cue.CUTOUT, 0.6)
+		if _tracking:
+			_down = true
+			_collapse()
 		_tracking = false
 		_alive = false
 		_cancel()
+		_due.clear()
+		_last_weapon = -1
+		_claw_reach(player, true)
 		_braking = false
 		_knife_held = false
 		_drive_loops(false, false, delta)
 		return
 	_alive = true
+	if _down:
+		_down = false
+		_rise()
 
 	var flying := player.rig == Player.Rig.JETPACK and player.mode == Player.Mode.FLY
 	var boosting := flying and _is_boosting(player)
@@ -206,17 +261,123 @@ func update(player: Player, delta: float) -> void:
 	_fall_speed = maxf(0.0, -player.velocity.y) if player.mode != Player.Mode.GROUND else 0.0
 	_boost_time = _boost_time + delta if boosting else 0.0
 
-	# Thrust from the motion alone: climbing or sinking fast, or flying fast, is working hard.
+	# The engine works as hard as the body moves; eased, so that it does not flutter.
 	var thrust := 0.0
 	if flying:
-		thrust = clampf(maxf(absf(player.velocity.y) / Tuning.BOOST_RISE_SPEED,
-			Vector2(player.velocity.x, player.velocity.z).length() / Tuning.BOOST_SPEED), 0.0, 1.0)
-	var rate := 6.0 if thrust > _thrust else 3.0
+		thrust = minf(player.velocity.length() / sqrt(TOP_SPEED_SQUARED), 1.0)
+	var rate := 6.0 if thrust > _thrust else 4.0
 	_thrust = lerpf(_thrust, thrust, 1.0 - exp(-rate * delta))
 	# The brake is jetpack.gd's own: it is not read from the motion, which glides apart from it.
 	_braking = flying and player.is_local and _published(player.jetpack, &"braking", false) == true
 	_knife_held = is_local and player.carbine.weapon == Tuning.Weapon.KNIFE and not player.carbine.is_switching()
 	_drive_loops(flying, boosting, delta)
+	_claw_reach(player, false)
+	if not is_local:
+		_hear_hands(player, delta)
+
+
+# Somebody else's weapon: the match only voices their shots, so the reload and the draw are read off the body.
+func _hear_hands(player: Player, delta: float) -> void:
+	var weapon: int = player.weapon
+	var reloading := (int(player.get_net_state()["flags"]) & Player.FLAG_RELOAD) != 0
+	if _last_weapon >= 0 and weapon != _last_weapon and weapon >= 0 and weapon < GunAudio.SWITCHES.size():
+		_due.clear()
+		_start(GunAudio.SWITCHES[weapon], Cue.SWITCH, 0.0, 1.0, Vector3.INF)
+		var moments: Array = Assembly.SOUNDS[weapon]
+		for index in range(moments.size()):
+			_due.append({"left": Assembly.seconds(weapon, moments[index][1]), "kind": Cue.DRAW,
+				"stream": GunAudio.DRAWS[weapon][index]})
+	if reloading and not _last_reload and weapon != Tuning.Weapon.KNIFE:
+		var steps: Array = [GunAudio.RELOAD, GunAudio.SNIPER_RELOAD, GunAudio.PISTOL_RELOAD][weapon]
+		var seconds := float(Tuning.WEAPONS[weapon].reload)
+		for index in range(3 if weapon != Tuning.Weapon.SNIPER else 2):
+			var share := RELOAD_AT[index] if weapon != Tuning.Weapon.SNIPER else RELOAD_AT[index * 2] - 0.06
+			_due.append({"left": seconds * share, "kind": Cue.RELOAD, "stream": steps[index]})
+	elif _last_reload and not reloading:
+		_due = _due.filter(func(entry: Dictionary) -> bool: return entry.kind != Cue.RELOAD)
+	_last_weapon = weapon
+	_last_reload = reloading
+	for entry: Dictionary in _due.duplicate():
+		entry.left -= delta
+		if entry.left <= 0.0:
+			_due.erase(entry)
+			_start(entry.stream, entry.kind, 0.0, 1.0, Vector3.INF)
+
+
+func _collapse() -> void:
+	if _death == null:
+		_death = _voice(load(SOUND + (OWN_DEATH_FILE if is_local else DEATH_FILE) + ".wav"), 9.0, 90.0)
+	_death.volume_db = OWN_DEATH_DB if is_local else DEATH_DB
+	_aim(_death, global_position)
+	_death.play()
+
+
+# A new life after a death: the frame locks up again.
+func _rise() -> void:
+	if _respawn == null:
+		_respawn = _voice(load(SOUND + RESPAWN_FILE + ".wav"), 8.0, 60.0)
+	_respawn.volume_db = RESPAWN_DB if is_local else RESPAWN_REMOTE_DB
+	_aim(_respawn, global_position)
+	_respawn.play()
+
+
+# What publishes the long reach: claw_phase(side) and claw_tip(side), on the climber or the body.
+func _claw_source(player: Player) -> Object:
+	for source: Variant in [player.wall_climber, player]:
+		if source != null and source.has_method(&"claw_phase") and source.has_method(&"claw_tip"):
+			return source
+	return null
+
+
+func _claw_reach(player: Player, over: bool) -> void:
+	var source := _claw_source(player)
+	if source == null:
+		return
+	var out := not over and player.rig == Player.Rig.CLIMBER
+	for side in range(2):
+		var phase := "idle"
+		if out:
+			var value: Variant = source.call(&"claw_phase", side)
+			phase = CLAW_PHASES[clampi(value, 0, CLAW_PHASES.size() - 1)] if value is int else str(value).to_lower()
+		var was := _claw_was[side]
+		_claw_was[side] = phase
+		var tip: Vector3 = source.call(&"claw_tip", side) if phase != "idle" else global_position
+		if phase != was:
+			match phase:
+				"flying":
+					_cue(Cue.CLAW_FIRE)
+				"latched":
+					_cue(Cue.CLAW_LATCH, 1.0, tip)
+				"retracting":
+					if was == "flying":
+						_cue(Cue.CLAW_MISS, 1.0, tip)
+				"broken":
+					_cue(Cue.CABLE_BREAK, 1.0, tip)
+		_cable(_cables, side, 5, phase == "flying", tip)
+		_cable(_reels, side, 6, phase == "reeling" or phase == "retracting", tip)
+
+
+func _cable(voices: Array, side: int, file: int, on: bool, tip: Vector3) -> void:
+	var voice: Node = voices[side]
+	if not on:
+		if voice != null and voice.playing:
+			voice.stop()
+		return
+	if voice == null:
+		voice = _voice(loop_stream(LOOP_FILES[file]), 8.0, 80.0)
+		voices[side] = voice
+	voice.volume_db = CABLE_DB if is_local else CABLE_REMOTE_DB
+	if not is_local:
+		voice.global_position = tip
+		if not voice.playing:
+			_aim(voice, tip)
+	if not voice.playing:
+		voice.play()
+
+
+func _aim(voice: Node, at: Vector3) -> void:
+	if voice is AudioStreamPlayer3D:
+		Spatial.aim(voice, at)
 
 
 func _is_boosting(player: Player) -> bool:
@@ -579,15 +740,16 @@ func _start(stream: AudioStream, kind: Cue, gain: float, pitch: float, at: Vecto
 	voice.pitch_scale = pitch
 	if not is_local:
 		voice.max_distance = RANGES[kind]
-		voice.global_position = global_position if not at.is_finite() else at
+		_aim(voice, global_position if not at.is_finite() else at)
 	voice.play()
 
 
 func _drive_loops(flying: bool, boosting: bool, delta: float) -> void:
-	# The burner follows the thrust and the speed; a shift briefly starves it, and so does a brake.
+	# The engine sounds only while it thrusts, and follows the speed; a shift briefly starves it, and so does a brake.
 	var burn := BURN_DB if is_local else BURN_REMOTE_DB
-	_burn_gain = _fade(_burn, _burn_gain, flying, burn + lerpf(-5.0, 3.0, _thrust) - 10.0 * _shift_duck - 4.0 * _brake_gain, delta)
-	_tune(_burn, lerpf(0.9, 1.12, _thrust))
+	_burn_gain = _fade(_burn, _burn_gain, flying, burn + lerpf(BURN_SLOW_DB, BURN_FAST_DB, _thrust) - 10.0 * _shift_duck
+		- 4.0 * _brake_gain, delta, BURN_ATTACK, BURN_RELEASE)
+	_tune(_burn, lerpf(BURN_SLOW_PITCH, BURN_FAST_PITCH, _thrust) * (1.0 - BRAKE_SAG * _brake_gain))
 	var after := AFTERBURNER_DB if is_local else AFTERBURNER_REMOTE_DB
 	_afterburner_gain = _fade(_afterburner, _afterburner_gain, boosting, after + lerpf(-4.0, 2.0, _thrust), delta)
 	_tune(_afterburner, lerpf(1.0, 1.1, _thrust))
@@ -609,12 +771,16 @@ func _drive_loops(flying: bool, boosting: bool, delta: float) -> void:
 		_hum_gain = _fade(_hum, _hum_gain, _knife_held, HUM_DB, delta, 0.15, 0.05)
 	if not is_local:
 		# The positional loops are world nodes; they follow the body while they play.
-		if _burn.playing:
-			_burn.global_position = global_position
-		if _afterburner.playing:
-			_afterburner.global_position = global_position
-		if _pull.playing:
-			_pull.global_position = global_position
+		_aim_left -= delta
+		for voice: Node in [_burn, _afterburner, _pull]:
+			if not voice.playing:
+				continue
+			if _aim_left <= 0.0:
+				_aim(voice, global_position)
+			else:
+				voice.global_position = global_position
+		if _aim_left <= 0.0:
+			_aim_left = AIM_EVERY
 
 
 func _fade(voice: Node, gain: float, play: bool, volume: float, delta: float, attack := ATTACK, release := RELEASE) -> float:
@@ -624,7 +790,7 @@ func _fade(voice: Node, gain: float, play: bool, volume: float, delta: float, at
 		if not voice.playing:
 			voice.play()
 			if not is_local:
-				voice.global_position = global_position
+				_aim(voice, global_position)
 	elif voice.playing:
 		voice.stop()
 	return gain
@@ -647,10 +813,10 @@ func _build_voices() -> void:
 	for file in HANG_FILES:
 		_loads.append(load(SOUND + file + ".wav"))
 	for _index in range(VOICES):
-		_shots.append(_voice(null, 6.0, 20.0))
-	_burn = _voice(loop_stream(LOOP_FILES[0]), 7.0, 30.0)
+		_shots.append(_voice(null, 8.0, 20.0))
+	_burn = _voice(loop_stream(LOOP_FILES[0]), 10.0, 120.0)
 	_afterburner = _voice(loop_stream(LOOP_FILES[1]), 12.0, 45.0)
-	_pull = _voice(loop_stream(LOOP_FILES[2]), 8.0, 35.0)
+	_pull = _voice(loop_stream(LOOP_FILES[2]), 8.0, 60.0)
 	_brake = _voice(loop_stream(LOOP_FILES[3]), 8.0, 35.0)
 	_enabled = true
 
@@ -662,11 +828,7 @@ func _voice(stream: AudioStream, near: float, far: float) -> Node:
 		add_child(flat)
 		return flat
 	# Positional voices are world nodes: a claw stays where it struck while the body moves on.
-	var spatial := AudioStreamPlayer3D.new()
-	spatial.stream = stream
-	spatial.unit_size = near
-	spatial.max_db = 0.0
-	spatial.max_distance = far
+	var spatial := Spatial.voice(stream, 0.0, near, far)
 	spatial.top_level = true
 	add_child(spatial)
 	return spatial
@@ -686,6 +848,7 @@ static func sound_files() -> PackedStringArray:
 	for file in CUE_FILES:
 		if not file.is_empty():
 			files.append(file)
+	files.append_array([DEATH_FILE, OWN_DEATH_FILE, RESPAWN_FILE])
 	for file in STEP_FILES + SERVO_FILES + CLAW_FILES + HANG_FILES + LOOP_FILES:
 		files.append(file)
 	return files

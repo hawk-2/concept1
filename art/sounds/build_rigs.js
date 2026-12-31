@@ -20,15 +20,25 @@ render("feedback/ignite", 0.42, (next) => {
 	};
 }, { seed: 11 });
 
-// Burn loop: combustion rumble, roar and the turbine's hum and whine. Every component repeats over the two seconds.
+// A pitched body: a sine and its harmonics, driven a little so it growls.
+const growl = (phase, drive = 1.8) => Math.tanh(drive * (Math.sin(phase) + 0.7 * Math.sin(2 * phase + 0.4)
+	+ 0.5 * Math.sin(3 * phase + 1.1) + 0.3 * Math.sin(4 * phase + 2))) / Math.tanh(drive);
+
+// Burn loop: a turbine thruster. A low blade-chopped roar, a power tone over it and a beating whine on top; the
+// little air there is lies low-passed far under them. Every component repeats over the two seconds.
+// The game moves its pitch and level with the body's speed (move_audio.gd).
 render("feedback/hover", 2, (next) => {
 	const white = cyclic_noise(2 * rate, next);
-	const rumble = cyclic(white, low(110)), roar = cyclic(white, band(520, 0.7)), rush = cyclic(white, high(2600));
-	return (t, i) => rumble[i] * (0.5 + 0.14 * Math.sin(tau * 9 * t))
-		+ roar[i] * (0.2 - 0.05 * Math.sin(tau * 9 * t + 1.3))
-		+ rush[i] * 0.03
-		+ 0.16 * Math.sin(tau * 312 * t) + 0.08 * Math.sin(tau * 624 * t + 0.4) + 0.04 * Math.sin(tau * 936 * t + 1.1)
-		+ 0.03 * Math.sin(tau * 1592 * t + 0.9 * Math.sin(tau * 2.5 * t));
+	const first = low(420), second = low(420);
+	const air = cyclic(white, x => second(first(x)));
+	return (t, i) => {
+		const chop = Math.sin(tau * 27.5 * t), wobble = 0.6 * Math.sin(tau * 3.5 * t);
+		return growl(tau * 55 * t) * (0.42 + 0.08 * chop)
+			+ 0.16 * Math.sin(tau * 220 * t + 0.5) * (1 + 0.2 * chop) + 0.09 * Math.sin(tau * 330 * t + 1.7)
+			+ 0.13 * Math.sin(tau * 740 * t + wobble) + 0.08 * Math.sin(tau * 743 * t + 2)
+			+ 0.05 * Math.sin(tau * 1480 * t + 2 * wobble) + 0.018 * Math.sin(tau * 2221 * t + 0.3)
+			+ air[i] * 0.05;
+	};
 }, { loop: true, peak: -2, seed: 12 });
 
 // Afterburner loop: a hotter roar, pulsing at 11 Hz, over a growling combustion tone.
@@ -44,20 +54,17 @@ render("feedback/boost", 2, (next) => {
 		+ 0.035 * Math.sin(tau * 1904 * t + 0.9 * Math.sin(tau * 2.5 * t));
 }, { loop: true, peak: -2, seed: 13 });
 
-// Cut-out: the flame pops out and the turbine runs down for a second, its whine faltering as it slows.
-render("jetpack/cutout", 1.2, (next) => {
-	const puff = band(1000, 0.8), wind = low(2400);
+// Cut-out: the valve thumps shut and the turbine's tones drop away, over with the loop's fade.
+render("jetpack/cutout", 0.3, (next) => {
+	const wind = low(420);
 	return (t) => {
-		const white = next();
-		const drop = Math.exp(-t / 0.3);
-		const phase = tau * (150 * t + 405 * (1 - drop)) + 0.5 * (1 - drop) * Math.sin(tau * 7 * t); // 1500 Hz falling to 150 Hz
-		const turbine = Math.exp(-t / 0.3) * (1 - Math.exp(-t / 0.012))
-			* (0.26 * Math.sin(phase) + 0.11 * Math.sin(2 * phase + 0.3) + 0.05 * Math.sin(3 * phase + 1));
-		const gale = wind(white, pole(180 + 2200 * drop)) * Math.exp(-t / 0.33) * (1 - Math.exp(-t / 0.02)) * 0.5;
-		const pop = thump(t, 95, 46, 0.07, 2.6) * 0.9 + puff(white) * (1 - Math.exp(-t / 0.012)) * Math.exp(-t / 0.07) * 0.5;
-		return pop + turbine + gale;
+		const drop = Math.exp(-t / 0.08);
+		const turn = hz => tau * hz * (0.35 * t + 0.65 * 0.08 * (1 - drop)); // falls to 35% of hz
+		const run = Math.exp(-t / 0.075) * (1 - Math.exp(-t / 0.008));
+		return thump(t, 110, 48, 0.06, 2.4) * 0.8 + run * (0.3 * growl(turn(110)) + 0.2 * Math.sin(turn(740))
+			+ 0.07 * Math.sin(turn(1480))) + wind(next()) * run * 0.2;
 	};
-}, { seed: 14, fade: 0.03 });
+}, { seed: 14, fade: 0.05 });
 
 // Booster shift: the valve shuts, a servo slides the booster along the track, it locks and fires.
 render("jetpack/shift", 0.44, (next) => {
@@ -119,16 +126,18 @@ render("jetpack/thud", 0.42, (next) => {
 	};
 }, { seed: 18 });
 
-// Brake loop: a new direction is asked for and the engine sheds the old speed first. Retro-thrust roaring against
-// a motor under strain, with the vent hissing. Repeats every second.
+// Brake loop: a new direction is asked for and the engine sheds the old speed first. The same turbine under
+// load: a chopped groan and a wavering whine, with no vent hiss. Repeats every second.
 render("jetpack/brake_loop", 1, (next) => {
 	const white = cyclic_noise(rate, next);
-	const rush = cyclic(white, band(900, 0.6)), grind = cyclic(white, low(160)), hiss = cyclic(white, high(3400));
-	const pulse = t => 0.5 + 0.5 * Math.sin(tau * 17 * t);
-	return (t, i) => rush[i] * (0.42 + 0.14 * pulse(t))
-		+ Math.tanh(2.4 * (Math.sin(tau * 68 * t) + 0.6 * Math.sin(tau * 136 * t + 0.3) + 0.3 * Math.sin(tau * 204 * t + 1))) / Math.tanh(2.4) * (0.3 + 0.12 * pulse(t))
-		+ grind[i] * 0.25 + hiss[i] * 0.05
-		+ 0.1 * Math.sin(tau * 292 * t + 0.6 * Math.sin(tau * 3 * t));
+	const first = low(500), second = low(500);
+	const air = cyclic(white, x => second(first(x)));
+	return (t, i) => {
+		const pulse = 0.5 + 0.5 * Math.sin(tau * 14 * t), wobble = 1.5 * Math.sin(tau * 7 * t);
+		return growl(tau * 82 * t, 2.4) * (0.34 + 0.18 * pulse)
+			+ 0.15 * Math.sin(tau * 466 * t + wobble) + 0.07 * Math.sin(tau * 932 * t + 2 * wobble)
+			+ 0.04 * Math.sin(tau * 1398 * t + 1) + air[i] * 0.05;
+	};
 }, { loop: true, peak: -3, seed: 19 });
 
 // A start refused for lack of fuel: the starter bites, the flame fails, and the engine coughs once, dry.

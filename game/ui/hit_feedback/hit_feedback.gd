@@ -10,6 +10,7 @@ const Tuning = preload("res://core/tuning.gd")
 const BONE := Color("#dedbd0")
 const RUST := Color("#f09b83")
 const HEAD_RED := Color("#ff2a2a") # headshots only: a hard red, well apart from the pale kill colour
+const CLAW_BLUE := Color("#6fd0ff") # a claw was hit: no health lost
 const EDGE := Color(0.022, 0.026, 0.027) # keyline that holds on bright brick and dark sky
 
 const MARK_TIME := 0.18 # ordinary marker: snap out, settle, gone
@@ -59,6 +60,7 @@ class Number:
 	var lane := 0
 	var killed := false
 	var head := false
+	var claw := false
 	var active := false
 
 
@@ -79,6 +81,7 @@ var _digits_base := 0.0
 var _mark_age := 1.0
 var _mark_kill := false
 var _mark_head := false
+var _mark_claw := false
 var _warm := false
 var _font: Font = ThemeDB.fallback_font
 
@@ -98,13 +101,14 @@ func _ready() -> void:
 
 ## The shooter's confirmation. The world position is the victim's body; target is its slot, which the
 ## match scene passes. It groups nothing: every hit is its own number.
-func hit(world_position: Vector3, amount: int, killed: bool, _target: int = -1, head := false) -> void:
+func hit(world_position: Vector3, amount: int, killed: bool, _target: int = -1, head := false, claw := false) -> void:
 	if not (_mark_kill and not killed and _mark_age < KILL_KEEP):
 		_mark_kill = killed
 		_mark_head = head
+		_mark_claw = claw
 		_mark_age = 0.0
 	if world_position.is_finite():
-		_show(world_position, amount, killed, head)
+		_show(world_position, amount, killed, head, claw)
 	_wake()
 
 
@@ -203,7 +207,7 @@ func _hold(number: Number) -> float:
 	return KILL_HOLD if number.killed else HOLD
 
 
-func _show(at: Vector3, amount: int, killed: bool, head: bool) -> void:
+func _show(at: Vector3, amount: int, killed: bool, head: bool, claw := false) -> void:
 	if not _measured.has(amount):
 		var digits := str(amount)
 		_measured[amount] = [digits, _font.get_string_size(digits, HORIZONTAL_ALIGNMENT_LEFT, -1, NUMBER_SIZE).x]
@@ -219,6 +223,7 @@ func _show(at: Vector3, amount: int, killed: bool, head: bool) -> void:
 	number.age = 0.0
 	number.killed = killed
 	number.head = head
+	number.claw = claw
 	number.active = true
 
 
@@ -314,7 +319,7 @@ func _draw_mark(center: Vector2) -> void:
 	var t := _mark_age
 	var fade := KILL_FADE if _mark_kill else MARK_FADE
 	var opacity := clampf((_mark_time() - t) / fade, 0.0, 1.0)
-	var color := _ink(HEAD_RED if _mark_head else RUST if _mark_kill else BONE, opacity)
+	var color := _ink(HEAD_RED if _mark_head else CLAW_BLUE if _mark_claw else RUST if _mark_kill else BONE, opacity)
 	var edge := _ink(EDGE, opacity)
 	var width := 2.4 + 1.4 * exp(-t / 0.035)
 	if _mark_head:
@@ -391,7 +396,7 @@ func _draw_number(number: Number, at: Vector2, depth: float, tall: float, view: 
 	var corner := _spot(number, at, depth, tall, view)
 	var hold := _hold(number)
 	var opacity := 1.0 - smoothstep(hold, _life(number), number.age)
-	var color := _ink(HEAD_RED if number.head else RUST if number.killed else BONE, opacity)
+	var color := _ink(HEAD_RED if number.head else CLAW_BLUE if number.claw else RUST if number.killed else BONE, opacity)
 	# Each hit pops its number out; a kill lands hard and rests larger.
 	var pop := (1.15 + 0.45 * exp(-number.age / 0.05) * cos(TAU * number.age / 0.2)) if number.killed \
 		else 1.0 + 0.3 * exp(-number.age / 0.04)

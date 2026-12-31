@@ -123,6 +123,7 @@ func _ready() -> void:
 	Net.shot_fired.connect(_on_shot)
 	Net.health_changed.connect(_on_health)
 	Net.hit_confirmed.connect(_on_hit)
+	Net.claw_hit.connect(_on_claw_hit)
 	Net.damaged.connect(_on_damage)
 	Net.eliminated.connect(_on_elimination)
 	Net.ammo_synced.connect(_on_ammo)
@@ -335,6 +336,13 @@ func _on_health(slot: int, hp: int) -> void:
 		_target.set_health(hp)
 
 
+## A claw or its arm was struck: the shooter sees it in its own colour, and no health is lost.
+func _on_claw_hit(_victim: int, shooter: int, amount: int, _total: int, _broken: bool, at: Vector3) -> void:
+	if shooter != _slot:
+		return
+	_marks.hit(at, amount, false, -1, false, true)
+	_hit_audio.hit()
+
 func _on_hit(victim: int, killed: bool, head: bool) -> void:
 	var body: Node3D = _target if victim == Duel.TARGET_SLOT else _players.get(victim)
 	var at := Vector3.INF
@@ -380,6 +388,8 @@ func _on_elimination(victim: int, _killer: int) -> void:
 			if not recent:
 				_killed_ms = Time.get_ticks_msec()
 		_players[victim].set_alive(false)
+		if _movement.has(victim):
+			_movement[victim].update(_players[victim], 0.001)
 	if victim == _slot:
 		_hit_audio.stop()
 		_marks.clear()

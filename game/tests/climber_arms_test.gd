@@ -12,6 +12,8 @@ const Colors = preload("res://player/body/colors.gd")
 const Tuning = preload("res://core/tuning.gd")
 const Rig = preload("res://player/climber_arms/arm_rig.gd")
 const Fade = preload("res://player/climber_arms/arm_fade.gd")
+const Claw = preload("res://player/climber_arms/arm_claw.gd")
+const Boom = preload("res://player/climber_arms/arm_boom.gd")
 const DT := 1.0 / 60.0
 const FACINGS := [Vector3.FORWARD, Vector3.RIGHT, Vector3.BACK, Vector3.LEFT]
 const IMAGE_SIZE := Vector2i(1920, 1080)
@@ -112,6 +114,7 @@ func _ready() -> void:
 	_run_flights()
 	_check_floor()
 	_check_blend()
+	_check_claws()
 	print("ARMS ticks=%d contacts=%d gaps[none,support,path,view,swing]=%s visible=%d "
 		% [_ticks, _checked, _gaps, _visible],
 		"folds=%d dual_face_ticks=%d transfers=%d dashes=%d max_rays=%d max_shapes=%d clearance_samples=%d "
@@ -192,6 +195,154 @@ func _check_floor() -> void:
 					_check((arm.wrist - target).dot(facing.x) * (-1.0 if i == 0 else 1.0) > 0.0, "floor: old gait at its own side")
 		_check(down[0] or down[1], "floor: old gait reaches for the ground")
 	print("ARMS floor checks done, failures so far=%d" % _fails)
+
+
+# A climber's answer to the claw contract.
+class StandIn:
+	var out := [false, false]
+	var tips := [Vector3.ZERO, Vector3.ZERO]
+	var phases := [&"idle", &"idle"]
+
+	func claw_out(side: int) -> bool:
+		return out[side]
+
+	func claw_tip(side: int) -> Vector3:
+		return tips[side]
+
+	func claw_phase(side: int) -> StringName:
+		return phases[side]
+
+
+# Every drawn piece's place, to tell an arm that is as it was.
+func _places(view: View) -> Array:
+	var list := []
+	for mesh in view.drawn():
+		list.append([String(mesh.name), mesh.transform])
+	return list
+
+
+# The farthest drawn point of one arm along the line from its shoulder.
+func _front(view: View, i: int, root: Vector3, way: Vector3) -> float:
+	var front := -INF
+	for mesh in view.drawn():
+		if not String(mesh.name).begins_with("Arm" + Rig.SIDES[i]):
+			continue
+		for point: Vector3 in mesh.mesh.get_faces():
+			front = maxf(front, (mesh.global_transform * point - root).dot(way))
+	var boom := view.boom(i)
+	if boom.cable.visible:
+		front = maxf(front, (boom.end - root).dot(way) + Boom.RADIUS)
+	return front
+
+
+# The claw thrown out, from a stand-in: it ends at the tip at any length, nothing is stretched or past
+# it, the arm lies on the shoulder to tip line, and afterwards the arm is as it was.
+func _check_claws() -> void:
+	var view := View.new()
+	add_child(view)
+	var solver := Solver.new()
+	var screen := Solver.Screen.new()
+	var rest := func() -> void:
+		for i in 2:
+			var side := -1.0 if i == 0 else 1.0
+			var arm := solver.arms[i]
+			arm.visible = true
+			arm.shoulder = Vector3(side * 0.23, 1.4, 0.2)
+			arm.elbow = arm.shoulder + Vector3(side * 0.6, 0.0, 0.34)
+			arm.wrist = arm.elbow + Vector3(0.0, -0.4, -0.7)
+			arm.mount = Vector3(side * 0.07, 1.16, 0.11)
+			arm.normal = Vector3.BACK
+			arm.frame = Basis.IDENTITY
+			arm.roll = 0.0
+	rest.call()
+	view.present(solver, screen)
+	var before := _places(view)
+	var held := StandIn.new()
+	var stretched := 0
+	var strayed := 0.0
+	var toes := {}
+	var worst := 0.0
+	var past := -INF
+	var short := 0
+	# Out and back in small steps, so every length in between is drawn too.
+	var lengths: Array[float] = [1.0, 10.0, 20.0, 35.0]
+	for k in 139:
+		lengths.append(0.5 + 0.25 * k)
+	for phase: StringName in [&"flying", &"latched", &"reeling", &"retracting"]:
+		for length in lengths:
+			var roots: Array[Vector3] = []
+			var ways: Array[Vector3] = []
+			for i in 2:
+				var root := Claw.shoulder(Vector3.ZERO, Basis.IDENTITY, false, i)
+				var way := Vector3(0.3 if i == 1 else -0.2, 0.45, -1.0).normalized()
+				held.out[i] = true
+				held.phases[i] = phase
+				held.tips[i] = root + way * length
+				var claw := view.claws[i]
+				claw.read(held, i)
+				claw.read(held, i)
+				claw.pose(solver.arms[i], root, Basis.IDENTITY, i, 1.0)
+				roots.append(root)
+				ways.append(way)
+			view.present(solver, screen)
+			for i in 2:
+				var front := _front(view, i, roots[i], ways[i])
+				past = maxf(past, front - length)
+				worst = maxf(worst, absf(front - length))
+				var boom := view.boom(i)
+				for mesh in view.drawn():
+					var label := String(mesh.name).trim_prefix("Arm" + Rig.SIDES[i])
+					if label == String(mesh.name) or label == "Carrier":
+						continue
+					var size := mesh.transform.basis.get_scale()
+					if label.begins_with("Toe") or label.begins_with("Pad"):
+						# A toe's own length is set by how far the claw is open, never by the arm's.
+						var key := [phase, i, label]
+						toes[key] = toes.get(key, size.y)
+						stretched += int(absf(size.y - float(toes[key])) > 0.001)
+						continue
+					stretched += int(not size.is_equal_approx(Vector3.ONE))
+					if length >= Claw.STRAIGHT and label != "Wrist":
+						var at := mesh.transform.origin - roots[i]
+						strayed = maxf(strayed, (at - ways[i] * at.dot(ways[i])).length())
+				for k in boom.couplers.multimesh.visible_instance_count:
+					var place := boom.places[k]
+					stretched += int(absf(place.basis.get_scale().y - Boom.COUPLER_LENGTH) > 0.001 \
+						or absf(place.basis.get_scale().x - Boom.COUPLER_RADIUS) > 0.001)
+					stretched += int((place.origin - roots[i]).dot(ways[i]) > length)
+				if length >= 2.0:
+					short += int(not boom.cable.visible or boom.end.distance_to(held.tips[i]) > 0.2)
+					var at := boom.start - roots[i]
+					strayed = maxf(strayed, (at - ways[i] * at.dot(ways[i])).length())
+				if length >= 35.0:
+					short += int(boom.couplers.multimesh.visible_instance_count < int((length - 2.0) / Boom.PITCH))
+	print("ARMS claw: tip miss %.1f cm, past the tip %.1f cm, off the line %.1f cm" % [worst * 100.0, past * 100.0, strayed * 100.0])
+	_check(worst < 0.04, "claw: the drawn claw ends at the tip at every length")
+	_check(past < 0.04, "claw: nothing is drawn past the tip")
+	_check(stretched == 0, "claw: no piece or coupler is stretched")
+	_check(short == 0, "claw: the cable and its couplers reach the head")
+	_check(strayed < 0.12, "claw: the arm lies within the capsule round the shoulder to tip line")
+	# Open in flight, shut when latched, a flash and a limp cable when it breaks.
+	var claw := view.claws[0]
+	for step: Array in [[&"flying", 1.0], [&"latched", 0.0]]:
+		held.phases[0] = step[0]
+		claw.read(held, 0)
+		claw.pose(solver.arms[0], Vector3.UP, Basis.IDENTITY, 0, 1.0)
+		_check(claw.open == step[1], "claw: %s, open %.0f" % [step[0], claw.open])
+	held.phases[0] = &"broken"
+	claw.read(held, 0)
+	claw.pose(solver.arms[0], Vector3.UP, Basis.IDENTITY, 0, 0.05)
+	view.present(solver, screen)
+	_check(view.boom(0).spark.visible and claw.sag > 0.1, "claw: snaps with a flash and hangs limp")
+	for i in 2:
+		held.out[i] = false
+		view.claws[i].read(held, i)
+		view.claws[i].broke_age = 10.0
+	rest.call()
+	view.present(solver, screen)
+	_check(_places(view) == before and not view.boom(0).cable.visible and not view.boom(0).spark.visible,
+			"claw: home again, the arm is as it was")
+	view.free()
 
 
 # The solver is the arms' only per-tick work, so its own time is the difference with them off.

@@ -10,6 +10,10 @@ const STAND_EYE := 1.6
 const CROUCH_EYE := 0.8
 const GROUND_SPEED := 5.5
 const GROUND_CROUCH_SPEED := 3.0
+# The climber on foot where its claws cannot hold, in the air, and crouched. On any floor they can hold it
+# goes at CLIMB_SPEED, in pulls, exactly as on a wall.
+const CLIMBER_FOOT_SPEED := 6.875
+const CLIMBER_CROUCH_SPEED := 3.75
 # Gravity rises with the square of the speed-up, so jumps keep their height.
 const JUMP_SPEED := 7.5
 const GRAVITY := 31.5
@@ -50,7 +54,7 @@ const FLIGHT_CEILING_DEFAULT := 1000.0 # no height limit: the arena's own ceilin
 const FLIGHT_CEILING_FADE := 2.0
 
 const CLIMBABLE_LAYER := 1
-const CLIMB_SPEED := 10.0 # the average; the body moves in pulls, see CLIMB_PULL
+const CLIMB_SPEED := 12.5 # the average; the body moves in pulls, see CLIMB_PULL
 const WALL_GRAB_REACH := 1.2
 const WALL_MAX_NORMAL_Y := 0.26
 # Wall to body centre. The arms hold the body off the wall: a gap of 0.40 m.
@@ -76,10 +80,30 @@ const TRANSFER_BITE_TIME := 0.06
 const TRANSFER_PULL_ACCELERATION := 160.0 # up to TRANSFER_SPEED
 const TRANSFER_SETTLE_TIME := 0.10
 const TRANSFER_SNAP_BACK_TIME := 0.10 # the arms come back when nothing can be reached
-const CLIMB_PULL_PERIOD := 0.30 # seconds between claw plants at full climbing input
+const CLIMB_PULL_PERIOD := 0.24 # seconds between claw plants at full climbing input: 3 m a pull
 const CLIMB_PULL_PEAK := 1.7 # speed right after a plant, as a share of CLIMB_SPEED
 const CLIMB_PULL_LOW := 0.4 # speed just before the next plant
 const CLIMB_PULL_DELAY := 0.04 # at most this long from input to the first plant
+# The long reach. Holding the grab key sends one claw out along the aim, left and right in turn. It latches on
+# any climbable surface and reels the body in; letting go of the key, or a jump, lets go and keeps the speed.
+const LONG_REACH_HOLD := 0.2 # seconds the key is held before the claw goes
+const LONG_REACH := 35.0
+const LONG_CLAW_SPEED := 60.0
+const LONG_BITE_TIME := 0.06
+const LONG_REEL_SPEED := 24.0
+const LONG_REEL_ACCELERATION := 120.0
+const LONG_RETRACT_SPEED := 90.0
+const LONG_COOLDOWN := 1.5 # from the claw being home again to the next long reach
+# Speed kept after a floor jump or a let-go reel: how fast it fades towards CLIMBER_FOOT_SPEED.
+const DRIFT_FADE := 5.0 # with the keys, or none, along it
+const DRIFT_BRAKE := 26.0 # with the keys against or across it
+# A claw away from the body can be shot. Damage to it never touches health; at CLAW_BREAK the reach breaks.
+const CLAW_HEAD_RADIUS := 0.4
+const CLAW_ARM_RADIUS := 0.12
+const CLAW_BREAK := 100
+const CLAW_BREAK_KEEP := 1.0 / 3.0 # share of the speed kept
+const CLAW_LOCK := 1.5 # no reach of either kind after a break
+const CLAW_BROKEN_TIME := 0.4 # the broken claw is seen coming home this long
 const WALL_LAUNCH_SPEED := 15.0
 const WALL_LAUNCH_DURATION := 0.23
 const WALL_DASH_SPEED := 18.0

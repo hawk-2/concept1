@@ -40,6 +40,7 @@ func _ready() -> void:
 	_test_knife()
 	_test_death()
 	await _test_own_shadow()
+	await _test_claws()
 	_test_cost()
 	print("Body checks finished with %d failure(s)." % _failures)
 	get_tree().quit(0 if _failures == 0 else 1)
@@ -592,6 +593,96 @@ func _test_own_shadow() -> void:
 		player.show_own_body = true
 		shadow.draw(STEP)
 		_check(not shadow.figure.root.visible, "Local %s: a camera outside the head has one body, not two" % label)
+		player.queue_free()
+		await get_tree().process_frame
+
+
+class StandIn:
+	var out := false
+	var tip := Vector3.ZERO
+	var phase := &"idle"
+
+	func claw_out(side: int) -> bool:
+		return out and side == 1
+
+	func claw_tip(_side: int) -> Vector3:
+		return tip
+
+	func claw_phase(_side: int) -> StringName:
+		return phase
+
+
+# The right claw thrown out on the third person body and on the local player's shadow.
+func _test_claws() -> void:
+	for local: bool in [false, true]:
+		var player := PLAYER.instantiate()
+		player.is_local = local
+		player.rig = 1
+		player.position.y = 50.0
+		add_child(player)
+		player.set_physics_process(false)
+		var arms: Node = load("res://player/body/back_arms.gd").attach(player)
+		var held := StandIn.new()
+		arms.claw_source = held
+		var figure: Cyborg
+		if local:
+			var shadow := player.get_node("OwnShadow")
+			for _i in 3:
+				await get_tree().physics_frame
+			await get_tree().process_frame
+			shadow.draw(STEP)
+			figure = shadow.figure
+		else:
+			figure = _body(1, 1)
+			player.figure = figure
+		var label := "shadow" if local else "opponent"
+		var draw := func() -> void:
+			if local:
+				player.get_node("OwnShadow").draw(STEP)
+			else:
+				figure.pose(_motion(1, Vector3.ZERO, {"position": player.global_position}), STEP)
+				arms.hang(0.2)
+		var misses := 0.0
+		for length: float in [1.0, 10.0, 20.0, 35.0]:
+			var way := Vector3(0.3, 0.4, -1.0).normalized()
+			var root: Vector3 = arms._claw_root(1)
+			held.out = true
+			held.phase = &"latched" if length > 10.0 else &"flying"
+			held.tip = root + way * length
+			for _i in 3:
+				await get_tree().physics_frame
+				await get_tree().process_frame
+				draw.call()
+			var view: Object = arms._ghost if local else arms._view
+			var pieces: Array[MeshInstance3D] = arms._ghost_pieces if local else arms._pieces
+			var front := -INF
+			var rod := false
+			for i in range(pieces.size() / 2, pieces.size()):
+				var place: Transform3D = arms._places[i]
+				if String(pieces[i].name).ends_with("Rod"):
+					rod = place.basis.get_scale().length() > 0.001
+					continue
+				for point: Vector3 in pieces[i].mesh.get_faces():
+					front = maxf(front, (place * point - root).dot(way))
+			misses = maxf(misses, absf(front - length))
+			_check(not rod and view.boom(1).cable.visible == (length > 2.0), "%s %.0f m: cable out, rod away" % [label, length])
+			var box: AABB = figure._arms.custom_aabb
+			_check(box.has_point(held.tip - figure.root.global_position), "%s %.0f m: the claw is inside the culling box" % [label, length])
+		_check(misses < 0.05, "%s: the claw ends at the tip at 1, 10, 20 and 35 m (%.1f cm)" % [label, misses * 100.0])
+		if local:
+			_check(arms._ghost.boom(1).cable.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+				and arms._ghost.boom(1).spark.layers == 0 and arms._view.boom(1).cable.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+				"The thrown arm casts one shadow and is drawn once")
+		held.out = false
+		for _i in 3:
+			await get_tree().physics_frame
+			await get_tree().process_frame
+			draw.call()
+		var home: Object = arms._ghost if local else arms._view
+		_check(not home.boom(1).cable.visible and not home.claws[1].out, "%s: claw home, no cable left" % label)
+		if not local:
+			player.figure = null
+			figure.free()
 		player.queue_free()
 		await get_tree().process_frame
 

@@ -2,6 +2,11 @@ extends Node
 
 const Tuning = preload("res://core/tuning.gd")
 const PlayerCommand = preload("res://player/player_command.gd")
+const ClawHits = preload("res://combat/claw_hits.gd")
+
+enum ClawPhase { IDLE, FLYING, LATCHED, REELING, RETRACTING, BROKEN }
+const CLAW_PHASES: Array[StringName] = [&"idle", &"flying", &"latched", &"reeling", &"retracting", &"broken"]
+const BOTH_CLAWS := 3
 
 # A shorter move onto a held face is made at once.
 const SNAP_DISTANCE := 0.1
@@ -46,7 +51,7 @@ const LEAD_ONTO := 0.5
 # Held keys keep their way through a corner until they change or the view turns further than this.
 const CARRY_VIEW := 0.9 # cosine
 # The swing round the lip of a deck: its time, and where the middle of the body ends above the underside.
-const SWING_TIME := 0.45
+const SWING_TIME := 0.36
 const SWING_RISE := 0.3
 # Bends the decay so its mean is exactly one, given the tuned peak and low.
 const PULL_CURVE := 3.0 - 6.0 * (1.0 - Tuning.CLIMB_PULL_LOW) / (Tuning.CLIMB_PULL_PEAK - Tuning.CLIMB_PULL_LOW)
@@ -109,6 +114,7 @@ var settle_speed: float
 var _pull_clock := Tuning.CLIMB_PULL_PERIOD
 var _mantle_path: Array[Vector3] = []
 var _glide: Array[Vector3] = [] # positions still to pass on the way to a new grip
+var _run_on: bool # walked into the wall: the rest of the glide's last tick goes on up it
 var _queued_jump: bool # presses made during the glide, played when it ends
 var _queued_side: float
 var _queued_grab: bool
@@ -146,6 +152,32 @@ var _was_grounded: bool
 var _ray_query := PhysicsRayQueryParameters3D.new()
 var _test_collision := KinematicCollision3D.new()
 var _shape_query := PhysicsShapeQueryParameters3D.new()
+var _lock_rid: RID # the face just left: walking into it holds it again only after _auto_lock
+var _lock_normal: Vector3
+## On a floor the claws hold, going at climbing speed. A remote copy never sets it: there, mode GROUND says it.
+var floor_climbing: bool
+var _drift: Vector3 # level speed kept in the air, zero when the keys rule alone
+# The claws away from the body, in a short transfer (both) or a long reach (one).
+var _claw_phase: int
+var _claw_sides: int # bit 0 left, bit 1 right
+var _claw_point: Vector3
+var _claw_long: bool
+var _claw_serial: int # one more for every reach
+var _claw_age: float # since the reach began
+var _claw_next := 1 # the side the next long reach uses
+var _claw_way: Vector3
+var _claw_left: float # metres the flying claw may still go
+var _claw_timer: float
+var _claw_span: float # how long the short reach takes
+var _claw_seen_point: Vector3 # remote copy: the newest place, blended towards
+var _reel: WallHit
+var _long_wait: float # until the next long reach
+var _reach_lock: float # after a break
+var _grab: bool # the short grab asked for this tick
+var _hold_time: float
+var _hold_spent := true # this press has had its reach
+var _empty_waiting: bool # a press that found nothing: an empty reach if let go, a long one if held
+var long_landings: int # reels that ended in a hold, for the camera
 
 
 func _ready() -> void:
@@ -192,14 +224,38 @@ func reset() -> void:
 	_back_held = false
 	_looking_down = false
 	_was_grounded = false
+	floor_climbing = false
+	_drift = Vector3.ZERO
+	_claw_phase = ClawPhase.IDLE
+	_claw_sides = 0
+	_claw_long = false
+	_claw_next = 1
+	_reel = null
+	_long_wait = 0.0
+	_reach_lock = 0.0
+	_grab = false
+	_hold_spent = true
+	_empty_waiting = false
 	clear_marker()
 
 
 func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
+	floor_climbing = false
+	_reach_lock = maxf(0.0, _reach_lock - delta)
+	_long_wait = maxf(0.0, _long_wait - delta)
 	_recharge = maxf(0.0, _recharge - delta)
 	_auto_lock = maxf(0.0, _auto_lock - delta)
 	_departure_guard = maxf(0.0, _departure_guard - delta)
 	player.transfer_ready = 1.0 - _recharge / Tuning.DASH_RECHARGE
+	_read_grab(player, cmd, delta)
+	var handled := _step_long(player, cmd, delta) if _claw_long else false
+	if not handled:
+		handled = _step_rig(player, cmd, delta)
+	_follow_short_claws(player, delta)
+	return handled
+
+
+func _step_rig(player, cmd: PlayerCommand, delta: float) -> bool:
 	player.wall_ctx = ""
 	clear_marker()
 
@@ -232,11 +288,11 @@ func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 	if walked_off and _plan_ledge_drop(player, cmd.move):
 		return _step_wall(player, cmd, delta)
 
-	if not cmd.jump_pressed and not cmd.grab_pressed and _walked_into_wall(player, cmd.move):
+	if not cmd.jump_pressed and not _grab and _walked_into_wall(player, cmd.move, delta):
 		return true
 
 	var near: WallHit = null if searched else _find_grab(player)
-	var aimed := _find_destination(player, cmd.grab_pressed)
+	var aimed := _find_destination(player, _grab)
 	# A close catch takes precedence when both searches land on the same face.
 	if aimed and near and _same_face(aimed, near.rid, near.normal):
 		aimed = null
@@ -245,14 +301,15 @@ func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 		var away: Vector3 = aimed.feet - player.global_position
 		if Vector2(away.x, away.z).length() <= Tuning.WALL_GRAB_REACH:
 			aimed = null
-	if cmd.grab_pressed:
+	if _grab:
 		if aimed:
 			return _begin_transfer(player, aimed, delta)
 		if near:
 			_attach(player, near)
 			_show_wall_context(player)
 			return true
-		return _begin_transfer(player, null, delta)
+		if not _wait_for_hold(cmd):
+			return _begin_transfer(player, null, delta)
 	var shown := aimed if aimed else near
 	if shown:
 		player.wall_ctx = "GRAB"
@@ -267,17 +324,19 @@ func _step_wall(player, cmd: PlayerCommand, delta: float) -> bool:
 		if cmd.jump_pressed:
 			_queued_jump = true
 			_queued_side = side
-		_queued_grab = _queued_grab or cmd.grab_pressed
+		_queued_grab = _queued_grab or _grab
 		if _swing.is_empty():
 			_move_glide(player, delta)
 		else:
 			_move_swing(player, delta)
 		if player.mode != player.Mode.WALL:
 			return false
+		if _run_on and _glide.is_empty() and not _queued_jump and not _queued_grab:
+			_run_up(player, cmd.move, delta)
 		_show_wall_context(player)
 		return true
 	var jump: bool = cmd.jump_pressed or _queued_jump
-	var grab: bool = cmd.grab_pressed or _queued_grab
+	var grab: bool = _grab or _queued_grab
 	if not cmd.jump_pressed and _queued_jump:
 		side = _queued_side
 	_clear_glide()
@@ -309,12 +368,12 @@ func _step_wall(player, cmd: PlayerCommand, delta: float) -> bool:
 		_begin_launch(player)
 		# Ignore nearby faces on the departure tick. The next tick can auto-attach.
 		return _step_launch(player, delta, false)
-	if grab and _mantle_path.is_empty() and not _rounding_corner:
+	if grab and _mantle_path.is_empty() and not _rounding_corner and not _wait_for_hold(cmd):
 		return _begin_transfer(player, null, delta)
 	if not _mantle_path.is_empty():
 		_move_mantle(player, delta)
 	elif not _climb(player, cmd.move, delta):
-		_leave_wall(player)
+		_drop_off(player)
 		return false
 	if player.mode == player.Mode.WALL:
 		_show_wall_context(player)
@@ -376,9 +435,15 @@ func _climb(player, input: Vector2, delta: float) -> bool:
 			_drop_input = Vector2.ZERO
 		elif move.y > 0.0:
 			move = Vector3.ZERO
-	# S at the foot of a wall steps off it onto the floor.
+	# Keys that climb down at the foot of a wall lead on out over the floor.
 	# The keys that walked off a roof and reached the floor below are not that: they must be pressed anew.
-	if input.y > 0.0 and move.y < -0.5 and _drop_input.is_zero_approx() and _on_something(player):
+	if move.y < -0.5 and _drop_input.is_zero_approx() and _on_something(player):
+		_leave_wall(player)
+		_carry(player, input, Vector3(move.x, 0.0, move.z) + _horizontal(normal) * -move.y)
+		# Without this the first step out would be one through the air.
+		player.floor_snap_length = Tuning.WALL_CLEARANCE * 2.0
+		player.apply_floor_snap()
+		player.floor_snap_length = 0.0
 		return false
 	var lateral := move.dot(side)
 	var climbing := move.y > 0.0
@@ -974,6 +1039,11 @@ func _step_edge(player, input: Vector2, delta: float) -> void:
 
 	var motion := _edge_position(u) - _center(player)
 	motion.y = rise
+	if rise < 0.0:
+		# Reaching the floor on the way down must not cut the way round short.
+		player.move_and_collide(Vector3.UP * rise)
+		motion.y = 0.0
+		rise = 0.0
 	if not player.move_and_collide(motion):
 		_edge_u = u
 	else:
@@ -1039,16 +1109,22 @@ func _plan_ledge_drop(player, input: Vector2) -> bool:
 
 
 # On foot, walking squarely into a wall that stands above the eyes takes hold of it. Low cover does not.
-func _walked_into_wall(player, input: Vector2) -> bool:
-	if player.mode != player.Mode.GROUND or player.crouched or _auto_lock > 0.0 or input.is_zero_approx():
+# The same keys lead straight on up it, in the same tick and the same pull.
+func _walked_into_wall(player, input: Vector2, delta: float) -> bool:
+	if player.mode != player.Mode.GROUND or player.crouched or input.is_zero_approx():
 		return false
-	var way: Vector3 = player.get_horizontal_move(input).normalized()
+	var way := _foot_way(player, input).normalized()
 	var center := _center(player)
 	var hit := _wall_ray(player, center, center + way * Tuning.WALL_GRAB_REACH)
 	if hit == null:
 		return false
 	var outward := _horizontal(hit.normal)
-	if way.dot(-outward) < AUTO_FACING or (center - hit.point).dot(hit.normal) > Tuning.WALL_STANDOFF + AUTO_SLACK:
+	var into := way.dot(-outward)
+	# As far out as this tick would carry the body past the standoff.
+	var ahead := Tuning.CLIMB_SPEED * Tuning.CLIMB_PULL_PEAK * _weapon_speed(player) * delta * into
+	if into < AUTO_FACING or (center - hit.point).dot(hit.normal) > Tuning.WALL_STANDOFF + maxf(AUTO_SLACK, ahead):
+		return false
+	if _auto_lock > 0.0 and hit.rid == _lock_rid and hit.normal.dot(_lock_normal) > 0.75:
 		return false
 	var head: Vector3 = player.global_position + Vector3.UP * AUTO_HEIGHT
 	var above := _wall_ray(player, head, head - outward * Tuning.WALL_GRAB_REACH)
@@ -1057,9 +1133,32 @@ func _walked_into_wall(player, input: Vector2) -> bool:
 	var held := _settle(player, hit)
 	if held == null:
 		return false
+	# The run can press the feet a few millimetres into the floor, which would stop the glide dead.
+	player.move_and_collide(Vector3.UP * Tuning.WALL_CLEARANCE)
+	var clock := _pull_clock
 	_attach(player, held)
-	_show_wall_context(player)
+	_pull_clock = clock
+	_carry(player, input, way + (Vector3.UP + outward) * into)
+	if not _glide.is_empty():
+		_run_on = true
+		_move_glide(player, delta)
+	if _glide.is_empty():
+		_run_up(player, input, delta)
+	if player.mode == player.Mode.WALL:
+		_show_wall_context(player)
 	return true
+
+
+# What the glide onto the wall left of this tick goes into the climb, so nothing is lost at the foot of it.
+func _run_up(player, input: Vector2, delta: float) -> void:
+	var left := delta
+	if _run_on:
+		left -= minf(delta, player.velocity.length() * delta / Tuning.WALL_DASH_SPEED)
+	_run_on = false
+	if left < 0.001:
+		return
+	if not _climb(player, input, left):
+		_drop_off(player)
 
 
 # Tries the spot straight ahead first, then nearer the edge, then to either side of whatever is there.
@@ -1258,7 +1357,7 @@ func _reach_wall(player, pose: Transform3D, normal: Vector3) -> WallHit:
 
 
 func _find_destination(player, verify: bool = false) -> WallHit:
-	if not _mantle_path.is_empty() or not _swing.is_empty():
+	if not _mantle_path.is_empty() or not _swing.is_empty() or _reach_lock > 0.0:
 		return null
 	var eye: Vector3 = player.get_eye_position()
 	var aim: Vector3 = player.get_aim_direction()
@@ -1401,7 +1500,7 @@ func _target_feet(player, hit: WallHit) -> Vector3:
 
 
 func _release_wall(player) -> void:
-	_auto_lock = AUTO_LOCKOUT
+	_lock_face(player)
 	_departure_rid = _wall_rid
 	_departure_normal = player.wall_n
 	_departure_plane = player.wall_n.dot(_center(player)) - Tuning.WALL_STANDOFF
@@ -1421,6 +1520,11 @@ func _release_wall(player) -> void:
 
 
 func _begin_transfer(player, target: WallHit, delta: float) -> bool:
+	if _claw_long:
+		_end_long() # the long claw is given up for this one
+	_hold_spent = true
+	_empty_waiting = false
+	_drift = Vector3.ZERO
 	_destination = target
 	_transfer_origin_mode = player.mode
 	_pull_clock = Tuning.CLIMB_PULL_PERIOD
@@ -1441,6 +1545,8 @@ func _begin_transfer(player, target: WallHit, delta: float) -> bool:
 		player.arm_target = eye + player.get_aim_direction() * Tuning.TRANSFER_REACH
 	player.arm_phase = player.ArmPhase.REACH
 	_transfer_time = Tuning.TRANSFER_ARM_TIME * eye.distance_to(player.arm_target) / Tuning.TRANSFER_REACH
+	_claw_span = maxf(_transfer_time, 0.001)
+	_open_claws(BOTH_CLAWS, false)
 	return _step_transfer(player, delta, true)
 
 
@@ -1507,7 +1613,7 @@ func _step_empty_reach(player, cmd: PlayerCommand, delta: float) -> bool:
 	elif not _mantle_path.is_empty():
 		_move_mantle(player, delta)
 	elif not _climb(player, cmd.move, delta):
-		_leave_wall(player)
+		_drop_off(player)
 		return false
 	return true
 
@@ -1749,6 +1855,7 @@ func _attach(player, hit: WallHit) -> void:
 	_under_way = Vector3.ZERO
 	_carry_way = Vector3.ZERO
 	_drop_input = Vector2.ZERO
+	_drift = Vector3.ZERO
 	_move_onto(player, hit)
 	player.wall_n = hit.normal
 	_wall_rid = hit.rid
@@ -1787,6 +1894,7 @@ func _move_glide(player, delta: float) -> void:
 
 func _clear_glide() -> void:
 	_glide.clear()
+	_run_on = false
 	_queued_jump = false
 	_queued_side = 0.0
 	_queued_grab = false
@@ -1812,8 +1920,21 @@ func _hold_face(player, hit: WallHit) -> void:
 	_wall_rid = hit.rid
 
 
-func _leave_wall(player) -> void:
+func _lock_face(player) -> void:
 	_auto_lock = AUTO_LOCKOUT
+	if _wall_rid.is_valid():
+		_lock_rid = _wall_rid
+		_lock_normal = player.wall_n
+
+
+# The climb ended by itself. The way the keys lead on over the floor, if any, is kept.
+func _drop_off(player) -> void:
+	if player.mode == player.Mode.WALL:
+		_leave_wall(player)
+
+
+func _leave_wall(player) -> void:
+	_lock_face(player)
 	_clear_glide()
 	_wall_rid = RID()
 	_clear_transfer(player)
@@ -1902,3 +2023,383 @@ func _narrow(collider: CollisionObject3D, point: Vector3, normal: Vector3) -> bo
 	var size: Vector3 = (shape.shape as BoxShape3D).size
 	var local := shape.global_basis.orthonormalized().inverse() * normal
 	return (size.z if absf(local.x) > absf(local.z) else size.x) < MIN_FACE_WIDTH
+
+
+# ---------------- on foot and in the air
+
+# Where the keys lead on foot: on along the way that brought the body here, else by the view.
+func _foot_way(player, input: Vector2) -> Vector3:
+	var carried := _carried(player, input)
+	return carried if not carried.is_zero_approx() else player.get_horizontal_move(input)
+
+
+## The level velocity of a climber on no wall. Floors the claws hold are climbed like walls: same speed, same
+## pulls. A jump leaves with the average climbing speed, and that speed then fades in the air.
+func foot_velocity(player, cmd: PlayerCommand, grounded: bool, delta: float) -> Vector3:
+	var way := _foot_way(player, cmd.move)
+	var scale := _weapon_speed(player)
+	if grounded:
+		_drift = Vector3.ZERO
+		if not player.crouched and _floor_holds(player):
+			if cmd.jump_pressed:
+				_drift = way * Tuning.CLIMB_SPEED * scale
+				_pull_clock = Tuning.CLIMB_PULL_PERIOD
+				return _drift
+			floor_climbing = true
+			var moving := way.length() >= Tuning.WALL_INPUT_MIN
+			return way * _climb_distance(player, delta, moving) / delta
+		return way * (Tuning.CLIMBER_CROUCH_SPEED if player.crouched else Tuning.CLIMBER_FOOT_SPEED) * scale
+	var steer := way * Tuning.CLIMBER_FOOT_SPEED * scale
+	if _drift.is_zero_approx():
+		return steer
+	if player.is_on_wall():
+		_drift = _drift.slide(player.get_wall_normal())
+		_drift.y = 0.0
+	var along: bool = steer.is_zero_approx() or steer.normalized().dot(_drift.normalized()) > 0.7
+	_drift = _drift.move_toward(steer, (Tuning.DRIFT_FADE if along else Tuning.DRIFT_BRAKE) * delta)
+	if _drift.length() <= steer.length():
+		_drift = Vector3.ZERO
+		return steer
+	return _drift
+
+
+func _floor_holds(player) -> bool:
+	var feet: Vector3 = player.global_position
+	var hit := _ray(player, feet + Vector3.UP * 0.3, feet + Vector3.DOWN * 0.5)
+	# Past a lip there is nothing under the middle of the body; it still stands on what it stood on.
+	return hit.is_empty() or _claws_hold(hit)
+
+
+# Whether a claw finds a hold where this ray ended.
+func _claws_hold(hit: Dictionary) -> bool:
+	var collider := hit["collider"] as CollisionObject3D
+	return collider != null and (collider.collision_layer & Tuning.LEVEL_MASK) == Tuning.CLIMBABLE_LAYER \
+		and not (hit["normal"] as Vector3).is_zero_approx()
+
+
+# ---------------- the claws away from the body
+
+## side 0 left, 1 right; true while that claw is away from the body.
+func claw_out(side: int) -> bool:
+	return _claw_phase != ClawPhase.IDLE and (_claw_sides >> side) & 1 == 1
+
+
+## World position of that claw head; at the shoulder while it is home.
+func claw_tip(side: int) -> Vector3:
+	return _claw_point if claw_out(side) else _shoulder(get_parent(), side)
+
+
+func claw_phase(side: int) -> StringName:
+	return CLAW_PHASES[_claw_phase if claw_out(side) else ClawPhase.IDLE]
+
+
+## Whether the claw that is out belongs to a long reach, not a short transfer.
+func is_long_reach() -> bool:
+	return _claw_long and _claw_phase != ClawPhase.IDLE
+
+
+## 0 to 1; a held key fires the long reach at 1.
+func long_ready() -> float:
+	return 1.0 - maxf(_long_wait / Tuning.LONG_COOLDOWN, _reach_lock / Tuning.CLAW_LOCK)
+
+
+## Seconds until a broken reach lets the claws out again.
+func reach_lock() -> float:
+	return _reach_lock
+
+
+func _shoulder(player, side: int) -> Vector3:
+	return ClawHits.shoulder(player.global_position, player.yaw, player.crouched, side)
+
+
+func _open_claws(sides: int, long: bool) -> void:
+	_claw_phase = ClawPhase.FLYING
+	_claw_sides = sides
+	_claw_long = long
+	_claw_serial = (_claw_serial + 1) & 255
+	_claw_age = 0.0
+
+
+# A press grabs at once where the normal reach finds something. Where it finds nothing it waits: let go early
+# it is an empty reach, held on it becomes the long one.
+func _read_grab(player, cmd: PlayerCommand, delta: float) -> void:
+	_grab = false
+	if _reach_lock > 0.0:
+		_hold_spent = true
+		_empty_waiting = false
+		return
+	if cmd.grab_pressed and not _claw_long:
+		_grab = true
+		_hold_time = 0.0
+		_hold_spent = false
+		_empty_waiting = false
+	if not cmd.grab:
+		_hold_spent = true
+		if _empty_waiting:
+			_empty_waiting = false
+			_grab = true # let go early
+		return
+	_hold_time += delta
+	if _hold_spent or _hold_time < Tuning.LONG_REACH_HOLD - PHASE_EPSILON or _claw_phase != ClawPhase.IDLE:
+		return
+	# A press just before the claw is ready still counts; an earlier one does not go off by itself later.
+	if _long_wait > 0.0:
+		_hold_spent = _long_wait > Tuning.LONG_REACH_HOLD
+	elif player.mode != player.Mode.TRANSFER:
+		_empty_waiting = false
+		_hold_spent = true
+		_fire_long(player)
+
+
+func _wait_for_hold(cmd: PlayerCommand) -> bool:
+	_empty_waiting = cmd.grab and not _hold_spent and _long_wait <= Tuning.LONG_REACH_HOLD
+	return _empty_waiting
+
+
+func _fire_long(player) -> void:
+	_claw_next = 1 - _claw_next
+	_open_claws(1 << _claw_next, true)
+	var eye: Vector3 = player.get_eye_position()
+	var far: Vector3 = eye + player.get_aim_direction() * Tuning.LONG_REACH
+	var seen := _ray(player, eye, far)
+	_claw_point = _shoulder(player, _claw_next)
+	var aim: Vector3 = (far if seen.is_empty() else seen["position"]) - _claw_point
+	_claw_way = aim.normalized() if aim.length() > 0.3 else player.get_aim_direction()
+	_claw_left = Tuning.LONG_REACH
+	_reel = null
+
+
+# True while the reel moves the body. Until then the claw is only on its way and the body does as it did.
+func _step_long(player, cmd: PlayerCommand, delta: float) -> bool:
+	_claw_age += delta
+	match _claw_phase:
+		ClawPhase.FLYING:
+			if cmd.grab:
+				_fly_claw(player, delta)
+			else:
+				_claw_phase = ClawPhase.RETRACTING
+		ClawPhase.LATCHED:
+			_claw_timer -= delta
+			if not cmd.grab or not is_instance_valid(_reel.collider):
+				_claw_phase = ClawPhase.RETRACTING
+			elif _claw_timer <= PHASE_EPSILON and player.arm_phase == player.ArmPhase.NONE:
+				_begin_reel(player)
+				_step_reel(player, delta)
+				return true
+		ClawPhase.REELING:
+			if not cmd.grab or cmd.jump_pressed or not is_instance_valid(_reel.collider):
+				_let_go(player, delta)
+			else:
+				_step_reel(player, delta)
+			return true
+		ClawPhase.RETRACTING:
+			var home := _shoulder(player, _claw_next)
+			_claw_point = _claw_point.move_toward(home, Tuning.LONG_RETRACT_SPEED * delta)
+			if _claw_point.is_equal_approx(home):
+				_end_long()
+		ClawPhase.BROKEN:
+			_step_broken(player, delta)
+	return false
+
+
+func _fly_claw(player, delta: float) -> void:
+	var next := _claw_point + _claw_way * minf(Tuning.LONG_CLAW_SPEED * delta, _claw_left)
+	var hit := _ray(player, _claw_point, next)
+	if hit.is_empty():
+		_claw_left -= _claw_point.distance_to(next)
+		_claw_point = next
+		if _claw_left <= 0.001:
+			_claw_phase = ClawPhase.RETRACTING
+		return
+	_claw_point = hit["position"]
+	if not _claws_hold(hit):
+		_claw_phase = ClawPhase.RETRACTING
+		return
+	_reel = WallHit.new(hit["position"], hit["normal"], hit["rid"], hit["collider"])
+	_claw_phase = ClawPhase.LATCHED
+	_claw_timer = Tuning.LONG_BITE_TIME
+
+
+# Where the feet go to hold the latched spot. The way there is not checked: the reel slides past what it meets.
+func _reel_feet(player, hit: WallHit) -> Vector3:
+	if is_under(hit.normal):
+		return Vector3(hit.point.x, _hang_height(player, hit.point.y), hit.point.z)
+	if _is_floor(hit):
+		var feet := hit.point + Vector3.UP * (Tuning.WALL_CLEARANCE + Tuning.BODY_RADIUS * (1.0 / hit.normal.y - 1.0))
+		if not _stands(player, feet):
+			feet += _horizontal(player.global_position - feet) * (Tuning.BODY_RADIUS + Tuning.WALL_CLEARANCE)
+		return feet
+	if absf(hit.normal.y) <= Tuning.WALL_MAX_NORMAL_Y:
+		return _fit_on_face(_target_feet(player, hit), _face(hit) if absf(hit.normal.y) <= 0.01 else null)
+	return hit.point + hit.normal * (_center_height(player) + 0.1) - Vector3.UP * _center_height(player)
+
+
+func _begin_reel(player) -> void:
+	_reel.feet = _reel_feet(player, _reel)
+	_pull_speed = clampf(player.velocity.dot((_reel.feet - player.global_position).normalized()), 0.0, Tuning.LONG_REEL_SPEED)
+	_release_wall(player)
+	_under_way = Vector3.ZERO
+	_drift = Vector3.ZERO
+	_stuck_ticks = 0
+	if player.is_on_floor():
+		player.move_and_collide(Vector3.UP * Tuning.WALL_CLEARANCE)
+	player.mode = player.Mode.TRANSFER
+	_claw_phase = ClawPhase.REELING
+
+
+func _step_reel(player, delta: float) -> void:
+	player.wall_ctx = ""
+	clear_marker()
+	var start: Vector3 = player.global_position
+	var speed := move_toward(_pull_speed, Tuning.LONG_REEL_SPEED, Tuning.LONG_REEL_ACCELERATION * delta)
+	var next := start.move_toward(_reel.feet, (_pull_speed + speed) * 0.5 * delta)
+	_pull_speed = speed
+	var collision: KinematicCollision3D = player.move_and_collide(next - start)
+	if collision:
+		player.move_and_collide(collision.get_remainder().slide(collision.get_normal()))
+		var headway: float = start.distance_to(_reel.feet) - player.global_position.distance_to(_reel.feet)
+		_stuck_ticks = _stuck_ticks + 1 if headway < 0.02 else 0
+	player.velocity = (player.global_position - start) / delta
+	if player.global_position.distance_to(_reel.feet) < 0.01 or _stuck_ticks >= 3:
+		_finish_reel(player, delta)
+
+
+# At the end of the reel, or stopped by something: hold the spot, or the nearest hold, or fall.
+func _finish_reel(player, delta: float) -> void:
+	var hit := _reel
+	var close: bool = player.global_position.distance_to(hit.feet) < 0.5
+	settle_speed = _pull_speed
+	long_landings += 1
+	_end_long()
+	if close and _is_floor(hit):
+		_land(player, delta)
+		return
+	var pose: Transform3D = player.global_transform
+	var held: WallHit = null
+	if close and (is_under(hit.normal) or absf(hit.normal.y) <= Tuning.WALL_MAX_NORMAL_Y):
+		held = _reach_wall(player, _moved(player, pose, hit.feet - pose.origin), hit.normal)
+	_departure_guard = 0.0
+	if held == null:
+		held = _find_grab(player)
+	if held:
+		_attach(player, held)
+		_show_wall_context(player)
+	else:
+		_leave_wall(player)
+		player.velocity = Vector3.ZERO
+
+
+# The key let go, or a jump: the body flies on with the speed it has.
+func _let_go(player, delta: float) -> void:
+	var speed: Vector3 = player.velocity
+	_leave_wall(player)
+	_claw_phase = ClawPhase.RETRACTING
+	_reel = null
+	_fly_on(player, speed, delta)
+
+
+func _fly_on(player, speed: Vector3, delta: float) -> void:
+	_drift = Vector3(speed.x, 0.0, speed.z)
+	player.velocity = speed + Vector3.DOWN * Tuning.GRAVITY * delta
+	player.move_and_slide()
+	player.mode = player.Mode.GROUND if player.is_on_floor() else player.Mode.AIR
+
+
+func _end_long() -> void:
+	_claw_phase = ClawPhase.IDLE
+	_claw_sides = 0
+	_claw_long = false
+	_reel = null
+	_long_wait = Tuning.LONG_COOLDOWN
+
+
+## The claws were shot enough: whatever they were doing ends, the body drops off with a share of its speed, and
+## nothing reaches again for CLAW_LOCK seconds. The server decides this; the owner must obey it.
+func break_reach(player) -> void:
+	_reach_lock = Tuning.CLAW_LOCK
+	_hold_spent = true
+	_empty_waiting = false
+	_long_wait = maxf(_long_wait, Tuning.CLAW_LOCK)
+	if _claw_phase == ClawPhase.IDLE or _claw_phase == ClawPhase.BROKEN:
+		return
+	var speed: Vector3 = player.velocity * Tuning.CLAW_BREAK_KEEP
+	_reel = null
+	_snapping_back = false
+	_transfer_time = 0.0
+	if player.mode == player.Mode.GROUND:
+		_clear_transfer(player)
+	else:
+		_leave_wall(player)
+		_dash_catching = false
+		_drift = Vector3(speed.x, 0.0, speed.z)
+	player.velocity = speed
+	_claw_phase = ClawPhase.BROKEN
+	_claw_timer = Tuning.CLAW_BROKEN_TIME
+
+
+func _step_broken(player, delta: float) -> void:
+	var home := _shoulder(player, 0 if _claw_sides == 1 else 1)
+	_claw_point = _claw_point.lerp(home, minf(delta / maxf(_claw_timer, delta), 1.0))
+	_claw_timer -= delta
+	if _claw_timer <= PHASE_EPSILON:
+		var wait := _long_wait
+		_end_long()
+		_long_wait = wait
+
+
+# A short transfer moves both claws together. Its phases are the arm phases.
+func _follow_short_claws(player, delta: float) -> void:
+	if _claw_long or _claw_phase == ClawPhase.IDLE:
+		return
+	_claw_age += delta
+	var home := (_shoulder(player, 0) + _shoulder(player, 1)) * 0.5
+	match player.arm_phase:
+		player.ArmPhase.REACH:
+			_claw_point = (player.arm_target as Vector3).lerp(home, clampf(_transfer_time / _claw_span, 0.0, 1.0))
+		player.ArmPhase.BITE:
+			_claw_phase = ClawPhase.LATCHED
+			_claw_point = player.arm_target
+		player.ArmPhase.PULL, player.ArmPhase.SETTLE:
+			_claw_phase = ClawPhase.REELING
+			_claw_point = player.arm_target
+		_:
+			if _claw_phase == ClawPhase.BROKEN:
+				_step_broken(player, delta)
+			elif _snapping_back:
+				_claw_phase = ClawPhase.RETRACTING
+				_claw_point = _claw_point.lerp(home, clampf(delta / maxf(_transfer_time, delta), 0.0, 1.0))
+			else:
+				_claw_phase = ClawPhase.IDLE
+				_claw_sides = 0
+
+
+## What the server and the opponent need of the claws, or nothing while they are home:
+## "claw" packs phase + sides * 8 + long * 32 + serial * 64, "claw_at" is the head, "claw_ms" the reach's age.
+func write_net(state: Dictionary) -> void:
+	if _claw_phase == ClawPhase.IDLE:
+		return
+	state["claw"] = _claw_phase | _claw_sides << 3 | int(_claw_long) << 5 | _claw_serial << 6
+	state["claw_at"] = _claw_point
+	state["claw_ms"] = roundi(_claw_age * 1000.0)
+
+
+func read_net(state: Dictionary) -> void:
+	var packed: int = state.get("claw", 0)
+	var serial := packed >> 6
+	var was_home := _claw_phase == ClawPhase.IDLE
+	_claw_phase = mini(packed & 7, ClawPhase.BROKEN)
+	_claw_sides = (packed >> 3) & 3
+	_claw_long = (packed >> 5) & 1 == 1
+	_claw_age = int(state.get("claw_ms", 0)) / 1000.0
+	if _claw_phase == ClawPhase.IDLE:
+		return
+	_claw_seen_point = state.get("claw_at", Vector3.ZERO)
+	if was_home or serial != _claw_serial:
+		_claw_point = _shoulder(get_parent(), 0 if _claw_sides == 1 else 1)
+	_claw_serial = serial
+
+
+## The remote copy's claw trails its states by the same blend as the body.
+func blend_net(weight: float) -> void:
+	if _claw_phase != ClawPhase.IDLE:
+		_claw_point = _claw_point.lerp(_claw_seen_point, weight)

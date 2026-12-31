@@ -1,4 +1,2 @@
-Climber cues. Every file here is synthesized by art/sounds/build_rigs.js (node art/sounds/build_rigs.js).
-No recordings are used, so there is nothing to licence: the sounds are this project's own work.
-48 kHz, 16-bit, mono.
-hang_load_{0,1,2}, hang_creak and hang_drop are built by art/sounds/build_places.js, also synthesis only.
+Climber cues. Synthesis only, no recordings. pull_loop: art/sounds/build_rigs.js; hang_*: build_places.js;
+everything else: build_military.js. 48 kHz, 16-bit, mono.

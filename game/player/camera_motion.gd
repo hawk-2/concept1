@@ -38,6 +38,7 @@ var _was_grounded: bool
 var _zoom: float
 var _pull_count: int
 var _arm_phase: int
+var _long_landings: int
 var _was_flying: bool
 var _thrust_kick: float
 var _flight_velocity: Vector3
@@ -89,7 +90,9 @@ func update(player, delta: float) -> void:
 		_dip_speed -= clampf((_fall_speed - 3.0) / 14.0, 0.0, 1.0) * LANDING_DIP * 26.0
 	if player.pull_count != _pull_count:
 		_dip_speed -= clampf(velocity.length() / (Tuning.CLIMB_SPEED * Tuning.CLIMB_PULL_PEAK), 0.0, 1.0) * CLAW_DIP * 26.0
-	if player.arm_phase == player.ArmPhase.SETTLE and _arm_phase != player.ArmPhase.SETTLE:
+	var reeled: bool = player.wall_climber.long_landings != _long_landings
+	_long_landings = player.wall_climber.long_landings
+	if reeled or player.arm_phase == player.ArmPhase.SETTLE and _arm_phase != player.ArmPhase.SETTLE:
 		_dip_speed -= clampf(player.wall_climber.settle_speed / Tuning.TRANSFER_SPEED, 0.0, 1.0) * TRANSFER_DIP * 26.0
 	_pull_count = player.pull_count
 	_arm_phase = player.arm_phase

@@ -13,6 +13,7 @@ var boost: bool # always false: there is no booster, but other libraries still r
 var fire: bool
 var ads: bool
 var jump_pressed: bool
+var grab: bool # held
 var grab_pressed: bool
 var reload_pressed: bool
 var weapon: int = -1 # slot asked for this tick: 0 primary, 1 pistol, 2 knife; -1 keeps the current one

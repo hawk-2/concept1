@@ -2,6 +2,7 @@ extends Node
 ## Local armour and hit confirmation. Positive angles pan clockwise toward the right.
 
 const GunAudio := preload("res://audio/gun_audio.gd")
+const Spatial := preload("res://audio/spatial.gd")
 const PAN_STEPS := 16
 const SOUND_PATH := "res://audio/feedback/"
 const VARIANTS := 4
@@ -79,6 +80,9 @@ func hurt(from_angle: float) -> void:
 	var pan := sin(from_angle) * 0.79
 	var index := roundi((pan * 0.5 + 0.5) * PAN_STEPS)
 	_damage.stream = _hurt_pans[index]
+	# The pan says left or right; a shot from the back is muffled as well.
+	Spatial.ensure_buses()
+	_damage.bus = Spatial.BEHIND if absf(wrapf(from_angle, -PI, PI)) > Spatial.REAR else Spatial.BUS
 	_damage.volume_db = -15.0
 	_damage.play()
 

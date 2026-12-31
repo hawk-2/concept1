@@ -288,11 +288,13 @@ func show_arms(places: Array[Transform3D]) -> void:
 	var trunk := Transform3D(parts[Rig.CHEST].basis, parts[Rig.CHEST].origin + root.global_position).affine_inverse()
 	for i in places.size():
 		_arm_places[i] = trunk * places[i]
-	# A telescoped arm reaches far outside the usual box.
-	var far := false
+	# A telescoped or thrown arm reaches far outside the usual box.
+	var box := AABB(Vector3(-3.0, -2.0, -3.0), Vector3(6.0, 6.5, 6.0))
 	for place in places:
-		far = far or place.origin.distance_squared_to(root.global_position) > 9.0
-	_arms.custom_aabb = AABB(Vector3(-11, -11, -11), Vector3(22, 22, 22)) if far else AABB(Vector3(-3, -2, -3), Vector3(6, 6.5, 6))
+		var from_root := place.origin - root.global_position
+		if not box.has_point(from_root):
+			box = box.expand(from_root).grow(1.0)
+	_arms.custom_aabb = box
 	if _arms_shell != null:
 		_arms_shell.custom_aabb = _arms.custom_aabb
 	_upload_arms(places, root.global_position)

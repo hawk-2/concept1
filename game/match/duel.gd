@@ -17,6 +17,8 @@ const PRIMARIES := [Weapon.RIFLE, Weapon.SNIPER]
 const KNIVES := [Weapon.KNIFE, Weapon.KNIFE_HEAVY]
 # Automatic fire arrives unevenly over the internet, so allow most of one shot interval.
 const SHOT_TOLERANCE := 0.08
+# A stalled line delivers held shots together; this much of the stall is forgiven.
+const MAX_LATE := 0.3
 const SCORE_LIMIT := 5
 const TARGET_SLOT := 2
 const DEFAULT_MAP := Maps.DEFAULT
@@ -34,6 +36,9 @@ class Life:
 	var draw_at: float = 0.0
 	var reload_at: float = INF
 	var respawn_at: float = INF # the practice target only
+	var late: float = 0.0 # how much early a shot may seem, after a stall
+	var late_at: float = -INF
+	var shot_at: float = -INF
 
 	func _init() -> void:
 		for weapon: int in Tuning.WEAPONS:
@@ -51,7 +56,7 @@ var primaries: Array[int] = [-1, -1] # -1: an older client, which equips its own
 var _serial: int = 0
 var _now: float = 0.0
 var _countdown: float = 3.0
-var _match_time: float = 240.0
+var _match_time: float = 0.0 # seconds; 0 means no limit: the match runs until a score of five
 var _respawn: float = 3.0
 var _target_reset: float = 2.0
 var _deadline: float = INF
@@ -63,7 +68,7 @@ func configure(args: Dictionary) -> void:
 	state.practice = args.has("practice")
 	state.map = Maps.id(args.get("map", DEFAULT_MAP))
 	_countdown = _duration(args, "countdown", 3.0)
-	_match_time = _duration(args, "match-time", 240.0)
+	_match_time = _duration(args, "match-time", 0.0)
 	_respawn = _duration(args, "respawn", 3.0)
 	_target_reset = _duration(args, "target-reset", 2.0)
 
@@ -155,7 +160,7 @@ func tick(delta: float) -> void:
 	if state.phase == "countdown" and _now >= _deadline:
 		state.phase = "playing"
 		state.time_left = _match_time
-		_deadline = _now + _match_time
+		_deadline = _now + _match_time if _match_time > 0.0 else INF
 		_publish()
 	elif state.phase == "playing" and _now >= _deadline:
 		_deadline = INF
@@ -198,7 +203,7 @@ func equip(slot: int, weapon: int) -> bool:
 		return false
 	if life.held == weapon:
 		return true
-	# Older protocol 6 clients choose their first primary via equip.
+	# A client that named no primary chooses it by its first equip.
 	var initial_primary := life.held == -1 and weapon in PRIMARIES
 	life.held = weapon
 	life.equip_revision += 1
@@ -213,10 +218,15 @@ func fire(slot: int, weapon: int = Weapon.RIFLE) -> Shot:
 		return Shot.PHASE
 	if not Tuning.WEAPONS.has(weapon) or life.held != held_weapon(weapon):
 		return Shot.WEAPON
-	if _now + SHOT_TOLERANCE < life.draw_at:
+	# It lasts while the trigger is worked. The interval still adds up, so the rate cannot rise.
+	if _now - life.shot_at > 0.5 and _now - life.late_at > 0.5:
+		life.late = 0.0
+	life.shot_at = _now
+	var slack := SHOT_TOLERANCE + life.late
+	if _now + slack < life.draw_at:
 		return Shot.DRAW
 	if life.reload_at < INF:
-		if _now + SHOT_TOLERANCE < life.reload_at:
+		if _now + slack < life.reload_at:
 			return Shot.RELOAD
 		_finish_reload(slot, false)
 	var spec: Dictionary = Tuning.WEAPONS[weapon]
@@ -224,7 +234,7 @@ func fire(slot: int, weapon: int = Weapon.RIFLE) -> Shot:
 	if needs_ammo and life.ammo[weapon] == 0:
 		return Shot.EMPTY
 	var next := life.next_shot[weapon]
-	if _now + SHOT_TOLERANCE < next:
+	if _now + slack < next:
 		return Shot.INTERVAL
 	var ready_at: float = maxf(_now, next) + spec.interval
 	life.next_shot[weapon] = ready_at
@@ -235,6 +245,12 @@ func fire(slot: int, weapon: int = Weapon.RIFLE) -> Shot:
 		life.ammo[weapon] -= 1
 		ammo_changed.emit(slot, life.ammo[weapon], weapon)
 	return Shot.ACCEPTED
+
+
+func stalled(slot: int, quiet: float) -> void:
+	var life := lives[slot]
+	life.late = maxf(life.late, minf(quiet, MAX_LATE))
+	life.late_at = _now
 
 
 func reload(slot: int, weapon: int = Weapon.RIFLE) -> void:

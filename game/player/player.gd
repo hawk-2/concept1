@@ -127,6 +127,8 @@ func _ready() -> void:
 	Net.shot_fired.connect(_on_shot)
 	Net.heavy_swing_started.connect(_on_heavy_swing)
 	Net.health_changed.connect(_on_health)
+	Net.claw_hit.connect(_on_claw_hit)
+	add_to_group(&"fighters")
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -170,6 +172,7 @@ func _physics_process(delta: float) -> void:
 	yaw = lerp_angle(yaw, _remote_yaw, weight)
 	pitch = lerpf(pitch, _remote_pitch, weight)
 	_apply_look()
+	wall_climber.blend_net(weight)
 	_end_tick()
 	_update_visuals()
 
@@ -266,6 +269,7 @@ func sample_command() -> PlayerCommand:
 		cmd.fire = Input.is_action_pressed(&"fire")
 		cmd.ads = Input.is_action_pressed(&"ads")
 		cmd.jump_pressed = Input.is_action_just_pressed(&"jump")
+		cmd.grab = Input.is_action_pressed(&"grab")
 		cmd.grab_pressed = Input.is_action_just_pressed(&"grab")
 		cmd.reload_pressed = Input.is_action_just_pressed(&"reload")
 		cmd.weapon = _pending_weapon_slot
@@ -335,16 +339,21 @@ func _settle_recoil(delta: float) -> void:
 
 func _step_ground_air(cmd: PlayerCommand, delta: float) -> void:
 	var grounded := is_on_floor()
-	var ground_speed := Tuning.GROUND_CROUCH_SPEED if crouched else Tuning.GROUND_SPEED
 	# Walking and air control share the top speed, which the held weapon scales.
-	var horizontal := get_horizontal_move(cmd.move) * ground_speed * speed_scale()
+	var horizontal: Vector3
+	if rig == Rig.CLIMBER:
+		horizontal = wall_climber.foot_velocity(self, cmd, grounded, delta)
+	else:
+		horizontal = get_horizontal_move(cmd.move) * speed_scale() \
+			* (Tuning.GROUND_CROUCH_SPEED if crouched else Tuning.GROUND_SPEED)
 	velocity.x = horizontal.x
 	velocity.z = horizontal.z
 	if grounded and cmd.jump_pressed:
 		velocity.y = Tuning.JUMP_SPEED
 	else:
 		velocity.y -= Tuning.GRAVITY * delta
-	floor_snap_length = FOOT_SNAP
+	# A steep ramp drops as far as the body goes.
+	floor_snap_length = maxf(FOOT_SNAP, horizontal.length() * delta) if rig == Rig.CLIMBER else FOOT_SNAP
 	move_and_slide()
 	if grounded and velocity.y <= 0.0 and is_on_wall():
 		_step_up(horizontal)
@@ -466,6 +475,8 @@ func set_alive(value: bool) -> void:
 		velocity = Vector3.ZERO
 		arm_target = Vector3.ZERO
 		arm_phase = ArmPhase.NONE
+		if is_node_ready():
+			wall_climber.reset()
 		_mouse_motion = Vector2.ZERO
 		_pending_weapon_slot = -1
 		_has_remote_state = false
@@ -492,12 +503,15 @@ func get_net_state() -> Dictionary:
 	flags |= FLAG_ADS if carbine.ads else 0
 	flags |= FLAG_BOOST if rig == Rig.JETPACK and jetpack.boosting else 0
 	flags |= FLAG_RELOAD if carbine.is_reloading() else 0
-	return {
+	var state := {
 		"pos": global_position, "vel": velocity, "yaw": yaw, "pitch": pitch,
 		"mode": mode, "flags": flags if is_local else _remote_flags, "wall_n": wall_n,
 		"arm_at": arm_target, "arm": arm_phase + pull_count * 8,
 		"weapon": weapon,
 	}
+	if rig == Rig.CLIMBER:
+		wall_climber.write_net(state)
+	return state
 
 
 func apply_net_state(state: Dictionary) -> void:
@@ -515,6 +529,7 @@ func apply_net_state(state: Dictionary) -> void:
 	var packed_arm: int = state.get("arm", 0)
 	arm_phase = packed_arm & 7
 	pull_count = (packed_arm >> 3) & 4095
+	wall_climber.read_net(state)
 	_set_crouched((_remote_flags & FLAG_CROUCH) != 0)
 	if not _has_remote_state or global_position.distance_to(_remote_position) > Tuning.REMOTE_SNAP_DISTANCE:
 		global_position = _remote_position
@@ -534,7 +549,21 @@ func get_hud_state() -> Dictionary:
 		"reloading": carbine.is_reloading(), "ads": carbine.ads, "wall_ctx": wall_ctx,
 		"reload_progress": carbine.reload_progress(),
 		"transfer_ready": transfer_ready, "speed": _get_speed(),
+		"long_ready": wall_climber.long_ready(), "reach_lock": wall_climber.reach_lock(),
 	}
+
+
+## The claws away from the body, on the own climber and on the remote copy alike. side 0 left, 1 right.
+func claw_out(side: int) -> bool:
+	return wall_climber.claw_out(side)
+
+
+func claw_tip(side: int) -> Vector3:
+	return wall_climber.claw_tip(side)
+
+
+func claw_phase(side: int) -> StringName:
+	return wall_climber.claw_phase(side)
 
 
 func _get_speed() -> float:
@@ -645,6 +674,12 @@ func _on_shot(shooter: int, origin: Vector3, end: Vector3, hit: bool, _head := f
 func _on_heavy_swing(slot: int) -> void:
 	if figure != null and alive and not is_local and slot == color_slot():
 		figure.wind_up()
+
+
+func _on_claw_hit(victim: int, _shooter: int, _amount: int, _total: int, broken: bool, _at: Vector3) -> void:
+	if broken and is_local and alive and rig == Rig.CLIMBER and victim == color_slot():
+		wall_climber.break_reach(self)
+
 
 func _on_health(victim: int, hp: int) -> void:
 	if figure != null and alive and victim == color_slot() and hp > 0 and hp < _hurt_health:

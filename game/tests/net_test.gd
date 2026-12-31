@@ -119,6 +119,10 @@ func _run() -> void:
 		await _cyber_bounds()
 		get_tree().quit(0 if _failures == 0 else 1)
 		return
+	if OS.get_cmdline_user_args().has("--claws"):
+		await _claws()
+		get_tree().quit(0 if _failures == 0 else 1)
+		return
 	if OS.get_cmdline_user_args().has("--switches"):
 		await _weapon_switches()
 		get_tree().quit(0 if _failures == 0 else 1)
@@ -152,6 +156,7 @@ func _run() -> void:
 	_spawn_primaries()
 	_knife_rules()
 	await _heads()
+	await _claws()
 	await _weapon_shots()
 	await _heavy_knife()
 	await _heavy_knife_target()
@@ -626,6 +631,121 @@ func _heads() -> void:
 		_check(head_blocked, "A wall %.1f m before the head stops the head shot" % z)
 		wall.queue_free()
 		await _delay(0.1)
+	server.queue_free()
+
+
+# What a climber sends while a claw is out: phase, sides, long, serial (wall_climber.gd).
+func _claw_state(server: DuelServer, feet: Vector3, tip: Vector3, serial: int, phase := 3, sides := 2) -> Dictionary:
+	var state := {"pos": feet, "vel": Vector3.ZERO, "yaw": 0.0, "pitch": 0.0, "mode": 4, "flags": 0,
+		"wall_n": Vector3.ZERO, "claw_ms": 100}
+	if phase != 0:
+		state["claw"] = phase + sides * 8 + 32 + serial * 64
+		state["claw_at"] = tip
+	server.receive_state(12, server.rules.state.match_id, server.rules.lives[1].id, server._state_seq[1] + 1, state)
+	return server._states[1]
+
+
+func _claws() -> void:
+	_check(Session.PROTOCOL == 7, "The protocol is 7")
+	var server := DuelServer.new()
+	server.configure({"countdown": "0"})
+	add_child(server)
+	var told: Array[Array] = []
+	server.message.connect(func(peer: int, event: String, args: Array) -> void:
+		if peer == 11 and event in ["hit", "damaged", "claw_hit"] or peer == 12 and event == "damaged":
+			told.append([event, args]))
+	var relayed: Array[Dictionary] = []
+	server.state_relay.connect(func(peer: int, slot: int, _match: int, _life: int, state: Dictionary) -> void:
+		if peer == 11 and slot == 1:
+			relayed.append(state))
+	server.admit(11)
+	server.admit(12)
+	await _delay(0.2)
+	server.rules.equip(0, Duel.Weapon.RIFLE)
+	var feet := Vector3(0, 22, 0)
+	var eye := feet + Vector3(0, 1.6, 8)
+	var tip := feet + Vector3(6, 2, 0)
+	server._states[0].pos = feet + Vector3(0, 0, 8)
+	server._puppets[0].global_position = feet + Vector3(0, 0, 8)
+	server._states[1].pos = feet
+	await _delay(0.1)
+	var health := func() -> int: return server.rules.lives[1].health
+	var shoot := func(at: Vector3, weapon: int = Duel.Weapon.RIFLE, lag := 0) -> void:
+		told.clear()
+		server._strike(0, eye, eye.direction_to(at), weapon, lag)
+
+	_claw_state(server, feet, tip, 1)
+	_check(not relayed.is_empty() and relayed[-1].claw == 3 + 16 + 32 + 64 and relayed[-1].claw_at == tip
+		and relayed[-1].claw_ms == 100, "The opponent gets the claw's side, phase, tip and age")
+	shoot.call(tip)
+	_check(told.size() == 1 and told[0][0] == "claw_hit" and told[0][1].slice(0, 5) == [1, 0, 13, 13, false]
+		and health.call() == 150, "A shot at the claw is told apart and costs no health")
+	shoot.call(tip.lerp(feet + Vector3.UP * 1.4, 0.5))
+	_check(told.size() == 1 and told[0][0] == "claw_hit" and told[0][1][3] == 26 and health.call() == 150,
+		"The arm counts as well, into the same pool")
+	shoot.call(tip + Vector3.UP * 0.7)
+	_check(told.is_empty(), "A shot past the claw misses")
+	shoot.call(feet + Vector3.UP * 0.7)
+	_check(told.any(func(t: Array) -> bool: return t[0] == "damaged") and health.call() == 137,
+		"The body beside its claw is still hurt")
+
+	_claw_state(server, feet, feet + Vector3(0, 1.0, 3), 2)
+	shoot.call(feet + Vector3.UP * 0.9)
+	_check(told.size() == 1 and told[0][1][2] == 13 and told[0][1][3] == 13 and health.call() == 137,
+		"A claw in front of the body takes the hit, and a new reach starts a new pool")
+	_claw_state(server, feet, feet + Vector3(0, 1.0, 6.5), 2, 3, 3)
+	shoot.call(feet + Vector3(0, 1.0, 6.5), Duel.Weapon.KNIFE)
+	_check(told.size() == 1 and told[0][0] == "claw_hit" and told[0][1].slice(2, 5) == [75, 88, false]
+		and health.call() == 137, "The knife cuts at the claw, and both claws share the pool")
+
+	# What the shooter saw is what counts.
+	await _delay(0.15)
+	_claw_state(server, feet, tip, 2)
+	await _delay(0.1)
+	var seen := Time.get_ticks_msec()
+	await _delay(0.05)
+	_claw_state(server, feet, Vector3.ZERO, 0, 0)
+	shoot.call(tip)
+	_check(told.is_empty(), "A claw that is home is no target")
+	shoot.call(tip, Duel.Weapon.RIFLE, Time.get_ticks_msec() - seen)
+	_check(told.size() == 1 and told[0][0] == "claw_hit" and health.call() == 137, "A claw is hit where the shooter saw it")
+
+	# 100 damage breaks the reach.
+	var far := feet + Vector3(0, 1.5, -30)
+	_claw_state(server, feet, tip, 3)
+	for _i in range(7):
+		shoot.call(tip)
+	_check(told[0][1].slice(2, 5) == [13, 91, false], "91 damage leaves the reach whole")
+	shoot.call(tip)
+	_check(told[0][1].slice(2, 5) == [13, 104, true] and health.call() == 137 and server._states[1].claw & 7 == 5,
+		"100 damage breaks it, with no health lost")
+	_check(_claw_state(server, feet, tip, 3).claw & 7 == 5, "The server does not take a broken reach's claw back")
+	_check(_claw_state(server, feet, tip, 4).claw & 7 == 5, "Nor a new reach while the claws are locked")
+	shoot.call(tip)
+	_check(told.is_empty(), "A broken claw is no target")
+	await _delay(0.5)
+	_check(not _claw_state(server, feet, tip, 5).has("claw"), "A little later it shows no claw at all")
+	await _delay(1.1)
+	_check(_claw_state(server, feet, tip, 6).claw & 7 == 3, "After the lock a new reach counts again")
+
+	# A body that goes on being pulled after the break is left behind; one that lets go is not.
+	for pulled: bool in [true, false]:
+		await _delay(1.6)
+		server._states[1].pos = feet
+		_claw_state(server, feet, far, 7 + int(pulled))
+		shoot.call(feet + Vector3(0, 1.5, -10)) # the arm, past the body's side
+		server._strike_claw(0, 1, 7 + int(pulled), Duel.Weapon.SNIPER, eye, far)
+		server._strike_claw(0, 1, 7 + int(pulled), Duel.Weapon.SNIPER, eye, far)
+		var at := feet
+		var started := server._now
+		while server._now - started < 1.2:
+			await _delay(0.033)
+			var pace := 24.0 if pulled else 8.0
+			at = feet + Vector3(0, 0, -pace * (server._now - started))
+			_claw_state(server, at, far, 7 + int(pulled))
+		var behind: float = server._states[1].pos.distance_to(at)
+		_check(behind > 3.0 if pulled else behind < 0.01,
+			"Going on at the reel's speed after a break is refused" if pulled else "Drifting on after a break is accepted (%.1f m apart)" % behind)
 	server.queue_free()
 
 

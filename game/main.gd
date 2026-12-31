@@ -36,6 +36,7 @@ func _ready() -> void:
 		if arg.begins_with("--skill="):
 			_fight_skill = clampf(arg.trim_prefix("--skill=").to_float(), 0.0, 1.0)
 	_bot_practice = "--bot-practice" in args
+	preload("res://audio/ui_audio.gd").attach(get_tree())
 	var scene := load(MENU_PATH) as PackedScene
 	if scene == null:
 		_fail_launch("The main menu could not be loaded.")

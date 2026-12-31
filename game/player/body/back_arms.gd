@@ -66,6 +66,8 @@ func _process(delta: float) -> void:
 		_view.set_scheme(_slot, _armour)
 		if _ghost != null:
 			_ghost.set_scheme(_slot, _armour)
+	_view.set_boom_shadow(GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if player.is_local
+		else GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
 	if _merged == player.is_local:
 		_merged = not player.is_local
 		# The merged mesh is drawn instead; outside the tree the view's own pieces only hold their places.
@@ -90,6 +92,8 @@ func hang(delta: float) -> void:
 func hang_shadow(figure: Node, delta: float) -> void:
 	if _player.rig != _player.Rig.CLIMBER or not _view.visible or _tick < 0:
 		figure.hide_arms()
+		if _ghost != null:
+			_ghost.clear()
 		return
 	if _ghost == null:
 		# One arm shadow, not two: the view's own pieces stop casting.
@@ -99,9 +103,18 @@ func hang_shadow(figure: Node, delta: float) -> void:
 		_ghost = View.new()
 		add_child(_ghost)
 		_ghost.set_scheme(_player.color_slot(), _player.armour_id())
+		_ghost.set_boom_shadow(GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY)
 		_collect(_ghost, _ghost_pieces)
 		for limb in _ghost._limbs:
 			_ghost.remove_child(limb.root)
+	_ghost.show()
+	for i in 2:
+		var claw := _view.claws[i]
+		var copy := _ghost.claws[i]
+		copy.out = claw.out
+		copy.phase = claw.phase
+		copy.tip = claw.tip
+		copy.surface = claw.surface
 	_hang_on(figure, _ghost, _ghost_arms, _ghost_pieces, _open, _nobody, delta)
 
 
@@ -114,6 +127,19 @@ func _hang_on(figure: Node, view: View, arms: Array[Solver.Arm], pieces: Array[M
 	_reach = move_toward(_reach, 1.0 if _pose.transfer else 0.0, delta * 6.0)
 	for i in 2:
 		var arm := arms[i]
+		var claw := view.claws[i]
+		if claw.out:
+			if view == _view:
+				claw.blend(Engine.get_physics_interpolation_fraction())
+			claw.pose(arm, _claw_root(i), chest.basis, i, delta)
+			var carriage: Transform3D = figure.parts[BodyRig.CARRIAGE_L + i]
+			arm.mount = figure.root.global_position + carriage * Vector3(0.0, 0.0, BodyRig.RING)
+			# The claw now belongs to the world; it folds back once it is home.
+			_claws[i] = arm.wrist
+			_facings[i] = arm.normal
+			_ride[i] = 0.0
+			figure.hold[i] = 1.0
+			continue
 		Solver.blend_pose(arm, _from[i], _to[i], weight, _from_eye, _to_eye, Transform3D.IDENTITY)
 		# The solver drops an arm it finds no room for; on the body it folds away instead.
 		var holds := arm.visible and (arm.driven or _pose.attached and arm.state != Solver.State.FOLDED)
@@ -134,7 +160,8 @@ func _hang_on(figure: Node, view: View, arms: Array[Solver.Arm], pieces: Array[M
 	var exhaust := -_pose.velocity.normalized() if _pose.velocity.length_squared() > 0.1 else Vector3.DOWN
 	view.present(_solver, screen, exhaust, arms, seen, delta)
 	for i in pieces.size():
-		_places[i] = pieces[i].transform
+		# A hidden piece (the rod of a thrown arm) is folded to nothing in the one mesh.
+		_places[i] = pieces[i].transform if pieces[i].visible else Transform3D(Basis.from_scale(Vector3.ZERO), pieces[i].position)
 	figure.show_arms(_places)
 	for i in 2:
 		figure.burn_arm(i, arms[i].shoulder + arms[i].frame * View.NOZZLE, exhaust, arms[i].booster, delta)
@@ -278,8 +305,12 @@ func _elbow(shoulder: Vector3, wrist: Vector3, axis: Vector3, figure: Node, i: i
 
 
 func reset() -> void:
+	# A thrown arm cannot stay on a falling body: its claw would hang far off.
+	var thrown := _view.claws[0].out or _view.claws[1].out
 	super()
-	if _player.figure != null and _player.alive:
+	if _ghost != null:
+		_ghost.clear()
+	if _player.figure != null and (_player.alive or thrown):
 		_player.figure.hide_arms()
 
 

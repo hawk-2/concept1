@@ -18,7 +18,7 @@ const SEARCH_PLAN: Array[String] = ["climb", "corner", "dash", "transfer", "top"
 ## Longest each phase may take before the bot gives up on it.
 const LIMITS := {
 	"route": 1.0, "approach": 3.0, "climb": 0.5, "hang": 1.5, "corner": 1.6, "dash": 1.2,
-	"leap": 1.2, "transfer": 2.4, "top": 1.8, "roof": 1.8,
+	"leap": 1.2, "transfer": 2.4, "top": 1.8, "roof": 1.8, "reel": 3.2,
 }
 const HURT_HEALTH := 60
 const KNIFE_REACH := 2.4
@@ -35,6 +35,11 @@ const LAND_RESERVE := Tuning.FLIGHT_START_FUEL + 0.10
 const TAKEOFF_FUEL := 0.87
 const AIM_SAMPLE := 0.09
 const TRAVEL_PHASES := ["route", "takeoff", "cruise"]
+# The climber's long claw: only for a way worth it, and not again at once.
+const REEL_NEAR := 13.0
+const REEL_FAR := Tuning.LONG_REACH - 2.0
+const REEL_YAWS := [0.0, 0.22, -0.22, 0.5, -0.5]
+const REEL_PITCHES := [0.12, 0.34]
 const FLIGHT_HEADINGS := [0.0, 0.65, -0.65, 1.25, -1.25, 1.9, -1.9]
 const OPENING_ANGLES := [-1.28, -0.86, -0.43, 0.24, 0.80, 1.30]
 
@@ -136,6 +141,11 @@ var _lost_opening := -1
 var _death_place := Vector3.INF
 var _last_feet := Vector3.ZERO
 var _rig := 0
+var _reel_after := 0.0 # when the long claw is next thought of
+var _reel_scan := 0
+var _claw_seen := 0.0 # how long the foe's claw has been in view
+var long_reaches := 0 # for the duel report
+var claw_bursts := 0
 
 # What the current phase asks for.
 var _look := Vector3.ZERO # a direction that overrides aiming
@@ -189,6 +199,9 @@ func reset(rig: int) -> void:
 	_opening_until = 0.0
 	_opening = false
 	goal = Vector3.ZERO
+	_reel_after = _time + rng.randf_range(0.5, 2.5)
+	_reel_scan = 0
+	_claw_seen = 0.0
 	if not scripted:
 		enter("takeoff" if rig == Player.Rig.JETPACK else "approach")
 
@@ -414,11 +427,18 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	var direction := _look
 	var rate := 9.0
 	var shooting := false
+	var claw := _claw_target(me, foe, delta)
+	var target := claw if claw != Vector3.INF else _last_known
 	_error_time -= delta
 	_pause -= delta
 	if direction == Vector3.ZERO:
 		var tracking := scripted or (_seen_for >= reaction() and _sighted >= reaction() * 0.4)
-		if armed and foe != null and foe.alive and since_seen < 0.35 and (tracking or not sees and _known_age < 0.35):
+		if claw != Vector3.INF:
+			shooting = true
+			rate = lerpf(3.5, 7.5, skill)
+			_steady_error(me, delta)
+			direction = me.get_eye_position().direction_to(claw)
+		elif armed and foe != null and foe.alive and since_seen < 0.35 and (tracking or not sees and _known_age < 0.35):
 			shooting = sees and tracking
 			rate = lerpf(3.5, 7.5, skill)
 			if aim_head >= 0:
@@ -427,16 +447,7 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 			at += Vector3.UP * (Tuning.STAND_HEIGHT - 0.2 if _head else 1.1)
 			if not sees:
 				shooting = false
-			if _error_time <= 0.0:
-				_error_time = 0.18
-				var spread := lerpf(0.058, 0.012, skill) * (1.0 + me.velocity.length() / 14.0
-					+ _last_velocity.length() / 15.0)
-				if not scripted and me.mode == Player.Mode.FLY and _flight_turning(me):
-					spread += 0.025
-				_error_goal = Vector2(rng.randfn(), rng.randfn()) * spread
-			_error = _error.lerp(_error_goal, 1.0 - exp(-12.0 * delta))
-			if steady:
-				_error = Vector2.ZERO
+			_steady_error(me, delta)
 			direction = me.get_eye_position().direction_to(at)
 		elif _move != Vector3.ZERO:
 			direction = Vector3(_move.x, 0.0, _move.z)
@@ -478,8 +489,8 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	if not shooting or carbine.is_reloading() or carbine.is_switching() or (not scripted and cmd.weapon >= 0):
 		_burst = 0.0
 		return
-	var distance := me.global_position.distance_to(_last_known)
-	var width := atan2(Tuning.HIT_RADIUS * 1.6, maxf(distance, 1.0))
+	var distance := me.global_position.distance_to(target)
+	var width := atan2((Tuning.HIT_RADIUS if claw == Vector3.INF else Tuning.CLAW_HEAD_RADIUS) * 1.6, maxf(distance, 1.0))
 	if held == Tuning.Weapon.KNIFE:
 		if _pause <= 0.0 and distance < KNIFE_REACH and absf(off_yaw) < 0.35 and absf(off_pitch) < 0.5:
 			cmd.fire = true
@@ -498,6 +509,7 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	if held == Tuning.Weapon.RIFLE:
 		if _burst <= 0.0:
 			_burst = rng.randf_range(0.35, 1.0)
+			claw_bursts += int(claw != Vector3.INF)
 			_head = rng.randf() < skill * 0.3
 			if _opening:
 				# Braced and unnoticed: the first burst goes to the head.
@@ -514,6 +526,42 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 		cmd.fire = true
 		_head = rng.randf() < skill * 0.3
 		_pause = float(Tuning.WEAPONS[held].interval) + rng.randf_range(0.05, 0.25)
+
+
+# The hand's wander, larger on the move and against a fast foe.
+func _steady_error(me: Player, delta: float) -> void:
+	if _error_time <= 0.0:
+		_error_time = 0.18
+		var spread := lerpf(0.058, 0.012, skill) * (1.0 + me.velocity.length() / 14.0
+			+ _last_velocity.length() / 15.0)
+		if not scripted and me.mode == Player.Mode.FLY and _flight_turning(me):
+			spread += 0.025
+		_error_goal = Vector2(rng.randfn(), rng.randfn()) * spread
+	_error = _error.lerp(_error_goal, 1.0 - exp(-12.0 * delta))
+	if steady:
+		_error = Vector2.ZERO
+
+
+# The claw of a long reach, when it is the better thing to shoot: the body is out of sight, or a good deal
+# farther off, and it has been in view for a reaction's time. INF otherwise.
+func _claw_target(me: Player, foe: Player, delta: float) -> Vector3:
+	if scripted or not armed or foe == null or not foe.alive or foe.rig != Player.Rig.CLIMBER \
+			or not foe.wall_climber.is_long_reach():
+		_claw_seen = 0.0
+		return Vector3.INF
+	var side := 0 if foe.claw_out(0) else 1
+	var held := foe.claw_phase(side) in [&"latched", &"reeling"]
+	var tip := foe.claw_tip(side)
+	var eye := me.get_eye_position()
+	var to := tip - eye
+	if me.get_aim_direction().angle_to(to) > VIEW_HALF or not _clear(me, eye, tip - to.normalized() * 0.45):
+		_claw_seen = 0.0
+		return Vector3.INF
+	_claw_seen += delta
+	# In flight it is too quick to hit, but it can be watched.
+	if not held or _claw_seen < reaction() or (sees and to.length() > eye.distance_to(foe.global_position) * 0.8):
+		return Vector3.INF
+	return tip
 
 
 # Knife within arm's reach, pistol when the primary has run dry up close, else the primary.
@@ -552,13 +600,22 @@ func _travel_pays(me: Player) -> bool:
 	if phase not in TRAVEL_PHASES or _patrol == Vector3.ZERO:
 		return false
 	if me.carbine.weapon == Tuning.Weapon.KNIFE:
-		return _flat(_patrol - me.global_position).length() > Tuning.GROUND_SPEED * Tuning.WEAPONS[primary].draw
+		return _flat(_patrol - me.global_position).length() > (Tuning.CLIMB_SPEED if me.rig == Player.Rig.CLIMBER
+			else Tuning.GROUND_SPEED) * Tuning.WEAPONS[primary].draw
 	var knife: Dictionary = Tuning.WEAPONS[Tuning.Weapon.KNIFE]
 	var gun: Dictionary = Tuning.WEAPONS[primary]
 	var length := _flat(_patrol - me.global_position).length()
 	var speed := Tuning.FLIGHT_SPEED if me.mode == Player.Mode.FLY else Tuning.GROUND_SPEED
+	if me.rig == Player.Rig.CLIMBER:
+		speed = Tuning.CLIMB_SPEED
 	var saved := length / speed * (1.0 / float(gun.speed) - 1.0 / float(knife.speed))
 	return saved > float(knife.draw) + float(gun.draw)
+
+
+# Sideways over the held surface: along a wall, or across the line to the enemy under a deck.
+func _across(me: Player) -> Vector3:
+	var from := me.wall_n if absf(me.wall_n.y) < 0.9 else _flat(me.global_position - _last_known)
+	return Vector3.UP.cross(from).normalized()
 
 
 # The keys that carry the body the asked way, whatever it is looking at.
@@ -572,6 +629,8 @@ func _steer(cmd: PlayerCommand, me: Player) -> void:
 		for x: float in [-1.0, 0.0, 1.0]:
 			for y: float in [-1.0, 0.0, 1.0]:
 				var wish := (look * -y + right * x).slide(normal) + up * maxf(0.0, -look.dot(normal)) * -y
+				if absf(normal.y) > 0.9: # under a deck the keys go by the view laid flat
+					wish = Vector3(x, 0.0, y).rotated(Vector3.UP, cmd.yaw)
 				if wish.length() < Tuning.WALL_INPUT_MIN:
 					continue
 				var fit := wish.normalized().dot(_along.normalized())
@@ -918,7 +977,13 @@ func _climber(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 		if _time < _escape_until:
 			_move = _escape_way
 			return
+		if phase == "reel":
+			_reel_in(cmd, me)
+			return
 		_ambush(me, foe)
+		if phase not in ["wait", "strike"] and _plan_reel(me):
+			_reel_in(cmd, me)
+			return
 		if phase in ["wait", "strike"]:
 			_lie(cmd, me)
 			return
@@ -1048,6 +1113,69 @@ func _climber(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 			_look = goal
 		"roof":
 			_move = _street_walk(me, _last_known)
+
+
+# A far wall well on the way to where it wants to be, the higher the better: one look at it a tick.
+func _plan_reel(me: Player) -> bool:
+	if _time < _reel_after or me.wall_climber.long_ready() < 1.0 or me.mode == Player.Mode.TRANSFER \
+			or me.arm_phase != Player.ArmPhase.NONE:
+		return false
+	var feet := me.global_position
+	var to := _flat((_patrol if phase == "route" and _patrol != Vector3.ZERO else _last_known) - feet)
+	if to.length() < REEL_NEAR + 2.0:
+		_reel_after = _time + 0.5
+		return false
+	if _reel_scan == 0:
+		_scan_score = -INF
+	var yaw: float = REEL_YAWS[_reel_scan % REEL_YAWS.size()]
+	var pitch: float = REEL_PITCHES[_reel_scan / REEL_YAWS.size()]
+	_reel_scan += 1
+	var eye := me.get_eye_position()
+	var way := (to.normalized().rotated(Vector3.UP, yaw) + Vector3.UP * tan(pitch)).normalized()
+	var hit := _ray(me, eye, eye + way * REEL_FAR)
+	if not hit.is_empty() and (hit["collider"] as CollisionObject3D).collision_layer & Tuning.CLIMBABLE_LAYER != 0:
+		var at: Vector3 = hit["position"]
+		var gain := to.length() - _flat(feet + to - at).length()
+		var score := gain + minf(at.y, 12.0) * 0.6 + rng.randf() * 3.0
+		if eye.distance_to(at) >= REEL_NEAR and gain > 7.0 and absf((hit["normal"] as Vector3).y) < 0.1 and score > _scan_score:
+			_scan_score = score
+			goal = at
+	if _reel_scan < REEL_YAWS.size() * REEL_PITCHES.size():
+		return false
+	_reel_scan = 0
+	if _scan_score == -INF:
+		_reel_after = _time + 1.0
+		return false
+	var at := goal
+	enter("reel")
+	goal = at
+	_reel_after = _time + rng.randf_range(4.0, 7.0)
+	return true
+
+
+# Aims the claw, holds the key while it flies and pulls, and fights on during the ride.
+func _reel_in(cmd: PlayerCommand, me: Player) -> void:
+	var climber := me.wall_climber
+	var riding := climber.is_long_reach() and climber.claw_phase(0) != &"broken" and climber.claw_phase(1) != &"broken"
+	if riding:
+		if not _has_target:
+			_has_target = true
+			long_reaches += 1
+		cmd.grab = true
+	elif _has_target or phase_time > (0.9 if not _pressed else float(LIMITS.reel)) or climber.long_ready() < 1.0:
+		# There, broken, or never got away. From a wall it goes on up to the roof more often than not.
+		var climbs := me.mode == Player.Mode.WALL
+		enter(("top" if rng.randf() < 0.6 else _next_trick(me)) if climbs else "approach")
+		goal = Vector3.ZERO
+		return
+	else:
+		_look = me.get_eye_position().direction_to(goal)
+		if _pressed or me.get_aim_direction().dot(_look) > 0.9985:
+			cmd.grab = true
+			cmd.grab_pressed = not _pressed
+			_pressed = true
+	if me.mode == Player.Mode.GROUND:
+		_move = _walk(me, goal)
 
 
 # Without news it keeps to the walls; in a fight it takes its moves in turn.
@@ -1252,10 +1380,11 @@ func _lie(cmd: PlayerCommand, me: Player) -> void:
 		_anchor = me.global_position
 		_still_since = _time
 	elif _time - _still_since > 0.8:
-		var across := Vector3.UP.cross(me.wall_n).normalized() * side
+		var across := _across(me) * side
 		var turn := int((_time - _still_since) / 0.35) % 3
-		# A narrow face may close both sides: then down.
-		_along = across if turn == 0 else (-across if turn == 1 else Vector3.DOWN)
+		# A narrow face may close both sides: then down, or back from the enemy under a deck.
+		var last := Vector3.DOWN if absf(me.wall_n.y) < 0.9 else _flat(me.global_position - _last_known)
+		_along = across if turn == 0 else (-across if turn == 1 else last)
 	# Nothing comes: lie in wait somewhere else.
 	if phase == "wait" and phase_time > _wait_for and not sees:
 		_break_off(me)

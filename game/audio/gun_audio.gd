@@ -72,13 +72,16 @@ const KNIFE_DISCHARGE: Array[AudioStream] = [preload("res://audio/gun/knife_disc
 const KNIFE_HEAVY_DISCHARGE: Array[AudioStream] = [preload("res://audio/gun/knife_heavy_discharge_1.wav"),
 	preload("res://audio/gun/knife_heavy_discharge_2.wav")]
 const Place := preload("res://audio/place.gd")
+const Spatial := preload("res://audio/spatial.gd")
 const Tuning = preload("res://core/tuning.gd")
 enum { RIFLE, SNIPER, PISTOL, KNIFE, KNIFE_HEAVY } # the order of Tuning.Weapon
 const CASING_FALL := 0.4 # seconds from the bolt to the ground
 const BUS := &"Combat" # shared with hit_audio.gd
+const TAIL_PITCH: Array[float] = [1.0, 0.76, 1.25] # by gun: the sniper rolls lower, the pistol snaps back
+const BOLT_AFTER: Array[float] = [0.42, 0.74] # seconds after somebody else's sniper shot: pull, push
 const TAIL_DELAY := 0.13 # longer than the time between shots, so only the last one rings out
 const TAIL_DB: Array[float] = [-15.0, -11.0, -18.0] # by gun; the sniper and pistol ring only in an environment
-const BED_DB := -26.0
+const BED_DB := -38.0
 const WALL_DISCHARGE_DB := -6.0 # a wall takes less of the charge than armour
 const DRAW_VOICES := 4 # in turn, so a lock does not cut off the one before it
 const STAB_THRUST_LEAD := 0.07 # the fist is hammered home over the end of the wind-up
@@ -115,29 +118,31 @@ var _charge: AudioStreamPlayer
 var _far_charge: AudioStreamPlayer3D
 var _charges: Array[AudioStream] = [] # the slash's, the stab's
 var _discharges: Array[AudioStreamPlayer3D] = [] # the slash's, the stab's
+var _far_bolt: AudioStreamPlayer3D
+var _bolt_times: Array[float] = [] # seconds until the opponent's bolt is pulled and pushed
+var _far_weapon := RIFLE # of the last shot or swing heard from somebody else
 
 
 func _ready() -> void:
-	_add_bus()
+	Spatial.ensure_buses()
 	_shot = _player(_mix(SHOTS, 1.04, 0.8), -9.0, 5)
 	_tail = _player(TAIL, -15.0, 2)
 	_reload = _player(null, -11.0, 3)
-	_remote = _player_3d(_mix(REMOTE_SHOTS, 1.05, 1.0), -7.0, 12.0, 90.0)
-	_remote.max_db = -4.0 # a close opponent must not clip the mix
-	_remote.attenuation_filter_db = -12.0
+	_remote = _player_3d(_mix(REMOTE_SHOTS, 1.05, 1.0), -5.0, 16.0, 260.0)
+	_remote.max_db = -3.0 # a close opponent must not clip the mix
 	_remote.max_polyphony = 6
 	for _index in range(4):
-		_impacts.append(_player_3d(_mix(IMPACTS, 1.12, 2.0), -10.0, 4.0, 45.0))
+		_impacts.append(_player_3d(_mix(IMPACTS, 1.12, 2.0), -9.0, 6.0, 90.0))
 		_impacts[-1].max_db = -6.0
 	_shots = [_shot, _player(_mix(SNIPER_SHOTS, 1.02, 0.6), -6.0, 3), _player(_mix(PISTOL_SHOTS, 1.04, 0.8), -12.0, 5),
 		_player(_mix(SLASHES, 1.08, 1.5), -15.0, 2)]
-	_remotes = [_remote, _player_3d(_mix(SNIPER_REMOTE, 1.03, 0.8), -3.0, 20.0, 180.0),
-		_player_3d(_mix(PISTOL_REMOTE, 1.05, 1.0), -9.0, 10.0, 70.0), _player_3d(_mix(SLASHES, 1.08, 1.5), -10.0, 4.0, 18.0),
-		_player_3d(_mix(KNIFE_HEAVY_REMOTE, 1.03, 1.0), -5.0, 8.0, 30.0)]
+	_remotes = [_remote, _player_3d(_mix(SNIPER_REMOTE, 1.03, 0.8), -2.0, 26.0, 360.0),
+		_player_3d(_mix(PISTOL_REMOTE, 1.05, 1.0), -7.0, 13.0, 200.0), _player_3d(_mix(SLASHES, 1.08, 1.5), -8.0, 5.0, 28.0),
+		_player_3d(_mix(KNIFE_HEAVY_REMOTE, 1.03, 1.0), -4.0, 8.0, 40.0)]
 	for index in [SNIPER, PISTOL, KNIFE, KNIFE_HEAVY]:
-		_remotes[index].max_db = -4.0
-		_remotes[index].attenuation_filter_db = -12.0
+		_remotes[index].max_db = -3.0
 		_remotes[index].max_polyphony = 4
+	_far_bolt = _player_3d(null, -8.0, 7.0, 45.0)
 	_switch = _player(null, -14.0, 1)
 	for _index in range(DRAW_VOICES):
 		_draws.append(_player(null, -14.0, 1))
@@ -155,12 +160,12 @@ func _ready() -> void:
 	_casing.max_polyphony = 3
 	_charges = [_mix(KNIFE_CHARGE, 1.05, 0.8), KNIFE_HEAVY_CHARGE]
 	_charge = _player(null, -17.0, 1)
-	_far_charge = _player_3d(null, -12.0, 4.0, 22.0)
+	_far_charge = _player_3d(null, -12.0, 5.0, 28.0)
 	for sounds: Array[AudioStream] in [KNIFE_DISCHARGE, KNIFE_HEAVY_DISCHARGE]:
 		_discharges.append(_player_3d(_mix(sounds, 1.05, 1.0), -8.0, 5.0, 45.0))
 		_discharges[-1].max_polyphony = 2
 	_discharges[1].volume_db = -6.0
-	_echo = _player_3d(null, -12.0, 12.0, 90.0)
+	_echo = _player_3d(null, -12.0, 16.0, 200.0)
 	_echo.max_polyphony = 4
 	_bed = _player(null, BED_DB, 1)
 	_bed.bus = &"Master" # outside the combat limiter, which would duck it
@@ -204,7 +209,14 @@ func _process(delta: float) -> void:
 	if _casing_time > 0.0:
 		_casing_time -= delta
 		if _casing_time <= 0.0:
-			_play(_casing)
+			_play_at(_casing, _casing.global_position)
+	if not _bolt_times.is_empty():
+		for index in range(_bolt_times.size()):
+			_bolt_times[index] -= delta
+		if _bolt_times[0] <= 0.0:
+			_far_bolt.stream = SNIPER_RELOAD[4 - _bolt_times.size()]
+			_bolt_times.remove_at(0)
+			_play_at(_far_bolt, _far_bolt.global_position)
 	if _thrust_time > 0.0:
 		_thrust_time -= delta
 		if _thrust_time <= 0.0:
@@ -228,30 +240,39 @@ func fire_local(weapon := RIFLE) -> void:
 	elif weapon == RIFLE or not Place.current.is_empty():
 		# The sniper and pistol have their open-air tails in the file; an environment adds its own.
 		_tail.volume_db = TAIL_DB[weapon]
+		_tail.pitch_scale = TAIL_PITCH[weapon]
 		_tail_time = TAIL_DELAY
 
 
 func fire_remote(at: Vector3, weapon := RIFLE) -> void:
 	if weapon < 0 or weapon >= _remotes.size():
 		return
-	_remotes[weapon].global_position = at
-	_play(_remotes[weapon])
+	_far_weapon = weapon
+	_bolt_times.clear() # a new shot: whatever bolt was coming is not
+	_play_at(_remotes[weapon], at)
 	if weapon == KNIFE or weapon == KNIFE_HEAVY:
 		_far_charge.stream = _charges[0 if weapon == KNIFE else 1]
-		_far_charge.global_position = at
-		_play(_far_charge)
-	elif _echo.stream != null:
-		_echo.global_position = at
-		_play(_echo)
+		_play_at(_far_charge, at)
+		return
+	if weapon == SNIPER:
+		_far_bolt.global_position = at
+		_bolt_times.assign(BOLT_AFTER)
+	if _echo.stream != null:
+		_play_at(_echo, at)
 
 
 func impact(at: Vector3) -> void:
 	if _impacts.is_empty():
 		return
+	# The match reports the opponent's blade on a wall as an impact too: it bites like a blade.
+	if _far_weapon == KNIFE or _far_weapon == KNIFE_HEAVY:
+		var blade: AudioStreamPlayer3D = (_stabs if _far_weapon == KNIFE else _heavy_stabs)[1]
+		_far_weapon = RIFLE
+		_play_at(blade, at)
+		return
 	var player := _impacts[_next_impact]
 	_next_impact = (_next_impact + 1) % _impacts.size()
-	player.global_position = at
-	_play(player)
+	_play_at(player, at)
 
 
 # Rifle: 0 magazine out, 1 magazine in, 2 bolt. Sniper: 0 and 1 the same, 2 bolt pull, 3 bolt push.
@@ -303,12 +324,10 @@ func knife_hit(at: Vector3, armour: bool) -> void:
 	if voices.is_empty():
 		return
 	var player := voices[0 if armour else 1]
-	player.global_position = at
-	_play(player)
+	_play_at(player, at)
 	var spark := _discharges[1 if stab else 0]
-	spark.global_position = at
 	spark.volume_db = (-6.0 if stab else -8.0) + (0.0 if armour else WALL_DISCHARGE_DB)
-	_play(spark)
+	_play_at(spark, at)
 	if stab and armour:
 		heavy_landed_msec = Time.get_ticks_msec()
 
@@ -341,16 +360,9 @@ func _play(voice: Node) -> void:
 	voice.play()
 
 
-# A limiter so rifle, hits and the opponent together never clip.
-func _add_bus() -> void:
-	if AudioServer.get_bus_index(BUS) >= 0:
-		return
-	AudioServer.add_bus()
-	var index := AudioServer.bus_count - 1
-	AudioServer.set_bus_name(index, BUS)
-	var limiter := AudioEffectHardLimiter.new()
-	limiter.ceiling_db = -1.5
-	AudioServer.add_bus_effect(index, limiter)
+func _play_at(voice: AudioStreamPlayer3D, at: Vector3) -> void:
+	Spatial.aim(voice, at)
+	_play(voice)
 
 
 func _mix(sounds: Array[AudioStream], pitch: float, volume_db: float) -> AudioStreamRandomizer:
@@ -373,11 +385,6 @@ func _player(stream: AudioStream, volume_db: float, voices: int) -> AudioStreamP
 
 
 func _player_3d(stream: AudioStream, volume_db: float, near: float, far: float) -> AudioStreamPlayer3D:
-	var player := AudioStreamPlayer3D.new()
-	player.stream = stream
-	player.volume_db = volume_db
-	player.unit_size = near
-	player.max_distance = far
-	player.bus = BUS
+	var player := Spatial.voice(stream, volume_db, near, far)
 	add_child(player)
 	return player

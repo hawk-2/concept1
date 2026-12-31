@@ -42,6 +42,11 @@ var _last_weapon := 0
 var _kills := {} # "jetpack rifle" -> count
 var _shots: Array[int] = [0, 0]
 var _hits: Array[int] = [0, 0]
+var _claw_hits := 0
+var _claw_breaks := 0
+var _still: Array[float] = [0.0, 0.0] # seconds in one place, now and at worst
+var _still_worst: Array[float] = [0.0, 0.0]
+var _still_at: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 var _cost := 0 # microseconds inside the bots
 var _worst := 0
 var _calls := 0
@@ -129,6 +134,10 @@ func _on_message(peer: int, event: String, args: Array) -> void:
 			_shots[args[0]] += 1
 			_hits[args[0]] += int(args[3])
 			Net.shot_fired.emit(args[0], args[1], args[2], args[3], args[4], args[5], args[6])
+		"claw_hit":
+			_claw_hits += 1
+			_claw_breaks += int(args[4])
+			Net.claw_hit.emit(args[0], args[1], args[2], args[3], args[4], args[5])
 		"eliminated":
 			_sims[args[0]].set_alive(false)
 			_winner = 1 - int(args[0])
@@ -181,6 +190,11 @@ func _measure(delta: float) -> void:
 	for slot in 2:
 		if not _sims[slot].alive:
 			continue
+		if _sims[slot].global_position.distance_squared_to(_still_at[slot]) > 0.36:
+			_still_at[slot] = _sims[slot].global_position
+			_still[slot] = 0.0
+		_still[slot] += delta
+		_still_worst[slot] = maxf(_still_worst[slot], _still[slot])
 		if _bots[slot]._known_age >= FightBot.STALE:
 			_search[slot] += delta
 			if _sims[slot].is_on_floor() and _sims[slot].global_position.y < 1.5:
@@ -234,6 +248,8 @@ func _end_round() -> void:
 	print("duel %s skill %.2f/%.2f seed %d: jetpack %d climber %d draws %d (jetpack %.1f%%), average round %.1f s" % [
 		map, skills[0], skills[1], seed_number, _wins[0], _wins[1], _draws, 100.0 * _wins[0] / decided, _length / _played])
 	print("  kills by %s, shots/hits jetpack %d/%d climber %d/%d" % [_kills, _shots[0], _hits[0], _shots[1], _hits[1]])
+	print("  long reaches %d, claw hits %d in %d bursts, breaks %d, longest stand still jetpack %.1f s climber %.1f s" % [
+		_bots[1].long_reaches, _claw_hits, _bots[0].claw_bursts, _claw_breaks, _still_worst[0], _still_worst[1]])
 	print("  bot cost %.1f us a tick, first %d us, worst after it %d us" % [float(_cost) / maxi(_calls, 1), _first, _worst])
 	for slot in 2:
 		var counts := _route_counts[slot]
