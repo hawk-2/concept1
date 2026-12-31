@@ -40,6 +40,46 @@ const FLIGHT_TURN_SPEED := 3.0
 const FLIGHT_TURN_ANGLE := deg_to_rad(50.0) # a wish this far off the motion counts as a new direction
 const BOOST_ACCELERATION := 45.0 # from cruise to full boost in about 0.15 s, after the kick
 const FLIGHT_GLIDE_DECELERATION := 32.0
+# Dead stick: cutting the engine leaves the body its level speed (see THROW_SPEED) and this much of its rise. Lit
+# again, the engine takes a body faster than its cruise back to it only this slowly while the keys hold the way.
+const CUT_RISE_KEEP := 5.0
+const FLIGHT_OVERSPEED_FADE := 8.0
+# Touch and go: a jetpack landing faster than it walks skids on its steel feet, and a jump out of the skid leaves
+# at the speed of that moment. Space pressed this shortly before the touch counts too. The skid adds no speed, but
+# the tank fills through it with no delay and this many times as fast.
+const SKID_FADE := 10.0 # keys along the skid
+const SKID_BRAKE := 26.0 # no keys, or keys against or across it
+const SKID_MARGIN := 0.5 # this much over walking speed is a fast landing
+const SKID_REFUEL := 2.0
+const HOP_EARLY := 0.15
+# Steam turn: what the turn brake sheds winds the turbine, and it comes back as thrust the new way: stronger, and to
+# above cruise for a moment. Holding a direction through the brake keeps the pressure; letting go of the keys vents it.
+const STEAM_FULL := 8.0 # m/s shed for full pressure
+const STEAM_ACCELERATION := 90.0 # at full pressure, in place of FLIGHT_ACCELERATION
+const STEAM_SPEED := 4.0 # over the top speed, at full pressure
+const STEAM_TIME := 0.45
+# Slam skid: descend held at the touch, with a direction, turns this share of the falling speed above SLAM_FALL into
+# level speed that way, up to SLAM_SPEED in all. The skid (and a hop out of it) carries it on.
+const SLAM_SHARE := 0.5
+const SLAM_FALL := 8.0
+const SLAM_SPEED := 17.0
+# Running light: fuel has mass. Every thrust and brake of the engine grows by up to this share as the tank empties;
+# the top speeds stay.
+const LIGHT_BONUS := 0.35
+# Dead-stick shot: with the engine off and the feet off the floor nothing holds the machine against its own gun, and
+# each shot pushes it away from the aim. Level speed up to THROW_SPEED; upwards never past SHOT_PUSH_RISE.
+const SHOT_PUSH := {Weapon.SNIPER: 7.0, Weapon.PISTOL: 1.0, Weapon.RIFLE: 0.45} # m/s a shot
+const SHOT_PUSH_RISE := 3.0
+# Piton: a heavy knife stab that lands in a wall in flight pins the machine there with its engine off. The tank fills
+# at once; Space kicks off, Shift or another weapon lets go, and after PITON_TIME the blade slips.
+const PITON_TIME := 1.0
+const PITON_REST := 3.0 # from leaving the wall to the next pin
+const PITON_KICK := 12.0 # level, the way the keys point, off the wall without any
+const PITON_KICK_RISE := 5.0
+const PITON_MAX_NORMAL_Y := 0.5 # walls and undersides, no floors
+# Late burn: lit while falling faster than FLIGHT_DESCEND_SPEED the engine brakes this hard until it is under it, and
+# what it sheds there winds the turbine like a turn does: with a direction held, the kick follows the arrest.
+const LATE_BURN_BRAKE := 45.0
 const BOOST_RELEASE_DECELERATION := 36.0
 const FLIGHT_VERTICAL_ACCELERATION := 60.0
 const FLIGHT_VERTICAL_DECELERATION := 52.0
@@ -107,9 +147,36 @@ const LONG_RETRACT_SPEED := 90.0
 const LONG_CLAMP_DISTANCE := 1.5
 const LONG_CLAMP_SPEED := 4.0
 const LONG_REEL_LIMIT := 4.0 # seconds; a pull still under way takes the nearest hold
-# Speed kept after a floor jump or a let-go reel: how fast it fades towards CLIMBER_FOOT_SPEED.
+# Loaded winch: S held when the claw bites, on a floor, a wall or a deck, braces the body against the cable. It
+# stays put while the winch winds up; letting go of S, or the winch slipping, sends it off faster.
+const WINCH_FULL := 0.6 # seconds to a full load
+const WINCH_SLIP := 1.2 # it goes by itself
+const WINCH_SPEED := 32.0 # top speed at a full load, easing back to LONG_REEL_SPEED
+const WINCH_FADE := 6.0
+const WINCH_THROW := 26.0 # the most a let-go reel keeps
+# Mass keeps its speed on both rigs: after a floor jump, a wall jump, a dash, a deck, a let-go reel or an engine
+# that stops. How much of it at most (a reel keeps all of its own), and how fast it fades towards foot speed.
+const THROW_SPEED := 17.0
+const DROP_THROW_TIME := 0.15 # letting go of a deck this soon after climbing along it still throws the body
 const DRIFT_FADE := 5.0 # with the keys, or none, along it
 const DRIFT_BRAKE := 26.0 # with the keys against or across it
+# Plant jump: the arms pull hardest just after a claw bites. A jump off a floor, or letting go of a deck, this soon
+# after a plant with the arms at full strength leaves faster; at any other moment it is the ordinary jump.
+const PLANT_JUMP_WINDOW := 0.135
+const PLANT_JUMP_SPEED := 16.875 # 1.2 times CLIMB_SPEED
+const PLANT_JUMP_LIMIT := 18.0 # also with a light weapon
+# Lip vault: Space while the arms haul the body over a roof edge throws it on over the roof, at CLIMB_SPEED and with
+# this much rise. Before, it leapt back off the wall.
+const VAULT_RISE := 5.0
+# Hot corner: a dash along an underside that runs out at the lip whips round it this quickly, and the climb up the side
+# goes on at full strength.
+const HOT_CORNER_TIME := 0.20
+# Ratchet swing: S pressed in the pull locks the drum while the claw holds something overhead. The cable takes in slack
+# but pays none out, so the body flies on, falls into the cable and is whipped round. Letting go of S pulls again.
+const SWING_ABOVE := 3.0 # the claw must be this far over the shoulders
+const SWING_LOSS := 0.1 # of the speed, when the cable catches
+const SWING_SPEED := 26.0
+const SWING_LIMIT := 3.0 # seconds
 # A claw away from the body can be shot. Damage to it never touches health; at CLAW_BREAK the reach breaks.
 const CLAW_HEAD_RADIUS := 0.4
 const CLAW_ARM_RADIUS := 0.12

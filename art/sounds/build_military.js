@@ -283,3 +283,32 @@ function recording(name) {
 		return 0.75 * (clip[i] || 0) + weight * Math.tanh(1.5 * thunk) / 1.5;
 	}, { seed, peak, fade: 0.02 });
 });
+
+// ─── Movement techniques ───
+// Coasting: the valve slams, the turbine's last clatter, then only air past the frame.
+mix("jetpack/coast", 0.6, [plate(0, 700, 0.03, 0.8, 180), punch(0, 180, 0.04, 1.3), gears(0.02, 0.22, 900, 60, 0.3), body(0.05, 650, 0.7, 0.22, 0.35, 0.04)],
+	{ seed: 610, peak: -2, fade: 0.08 });
+// A skid landing: the weight, then plated boots dragged across stone.
+mix("jetpack/skid", 0.65, [punch(0, 130, 0.08, 1.8), plate(0, 300, 0.05, 0.6, 181), drag(0.02, 0.55, 1500, 0.55, 74), drag(0.02, 0.5, 3800, 0.25, 127),
+	body(0.02, 450, 0.8, 0.25, 0.4, 0.02)], { seed: 611, peak: -2, fade: 0.08 });
+// The brake that kicks: a gas charge against the motion and the frame taking it.
+mix("jetpack/brake_kick", 0.4, [crack(0, 1400, 0.006, 0.8), punch(0, 110, 0.1, 2), body(0, 800, 0.7, 0.05, 1), hiss(0.01, 0.3, 1500, 0.6),
+	plate(0.06, 420, 0.04, 0.5, 182)], { seed: 612, peak: -1.5, drive: 1.8 });
+// A wound cable let go: the pawl flies off, the drum rattles, the wire snaps straight.
+mix("claw/release", 0.4, [plate(0, 1400, 0.012, 0.7, 183), punch(0, 250, 0.025, 1), gears(0.015, 0.2, 2200, 310, 0.5), crack(0.2, 2200, 0.004, 0.8),
+	plate(0.2, 620, 0.05, 0.7, 184), drag(0.21, 0.36, 3000, 0.2, 90)], { seed: 613, peak: -2 });
+// The claw guard on stone: a spray of hard grains.
+mix("claw/spark", 0.25, [crack(0, 3500, 0.004, 1), crack(0.03, 4500, 0.002, 0.6), crack(0.055, 3000, 0.003, 0.7), crack(0.09, 5000, 0.002, 0.45),
+	drag(0, 0.2, 4200, 0.45, 170), plate(0, 2600, 0.008, 0.35, 185), punch(0, 320, 0.015, 0.6)], { seed: 614, peak: -3 });
+
+// A bullet on a hardened arm: a hard strike, the forging ringing for a moment, fragments off it.
+mix("claw/guard", 0.34, [crack(0, 2800, 0.003, 1), plate(0, 1750, 0.075, 0.9, 190), plate(0, 640, 0.05, 0.5, 191), punch(0, 300, 0.02, 0.8),
+	crack(0.035, 4500, 0.002, 0.3), crack(0.07, 3800, 0.002, 0.2)], { seed: 620, peak: -1.5, fade: 0.04, drive: 1.6 });
+// The piton: a blade driven into masonry.
+mix("jetpack/piton", 0.4, [crack(0, 1800, 0.005, 1), punch(0, 160, 0.07, 1.8), plate(0, 900, 0.06, 0.8, 192), body(0.005, 1400, 0.8, 0.03, 0.6),
+	drag(0.02, 0.14, 2200, 0.25, 100)], { seed: 621, peak: -1.5, drive: 1.8 });
+// The locked cable going taut.
+mix("claw/cable_catch", 0.45, [crack(0, 2000, 0.004, 0.7), punch(0, 140, 0.1, 2), plate(0, 480, 0.08, 0.8, 193), plate(0.03, 1200, 0.03, 0.4, 194),
+	drag(0.04, 0.32, 700, 0.35, 37)], { seed: 622, peak: -1.5, drive: 1.6 });
+// The winch under load: slow heavy teeth and a groaning drum.
+loop("claw/winch_loop", 620, 46, 5, 623);

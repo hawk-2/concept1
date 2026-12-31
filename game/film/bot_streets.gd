@@ -9,6 +9,8 @@ const POST_STEP := 2.5
 ## Places to stand off the ground, and how many of eight sides each has something to crouch behind.
 var posts := PackedVector3Array()
 var cover := PackedInt32Array()
+## Share of roof-to-street lines longer than 20 m that are clear: how much of a sniper's map it is.
+var open_sight := 0.3
 
 var _graph := AStar3D.new()
 var _points := PackedVector3Array()
@@ -40,6 +42,15 @@ func _init(layout: Script, space: PhysicsDirectSpaceState3D) -> void:
 					_graph.connect_points(id, j)
 			_points.append(point)
 	_find_posts(layout, space)
+	var clear := 0
+	var lines := 0
+	for i in 400:
+		var from := posts[i * 7 % posts.size()] + Vector3.UP * Tuning.STAND_EYE
+		var to := _points[i * 13 % _points.size()] + Vector3.UP
+		if from.distance_squared_to(to) > 400.0:
+			lines += 1
+			clear += int(not _blocked(space, from, to))
+	open_sight = float(clear) / maxi(lines, 1)
 
 
 # Sampled once from the rays a body would feel, plus every marked landing deck.

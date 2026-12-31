@@ -3,7 +3,7 @@ extends Node3D
 ## Each fighter is a hidden simulated player and a visible copy fed its net state 50 ms late, so the
 ## picture is what an opponent's client draws. The match referee is the server's own code, run here.
 ## Arguments after "--": --film-map=<name>, --film-seed=N, --film-reel, --film-stills=<path%d.png>, --film-seconds=N.
-## Keys: 1-4 cameras, 0 director, T slow motion, Esc leaves.
+## Keys: 1 and 2 a bot's eyes, 3 overview, 4 top-down (WASD, Q E, wheel), 0 director, T slow motion, Esc leaves.
 
 const FightBot = preload("res://film/fight_bot.gd")
 const Player = preload("res://player/player.gd")
@@ -11,6 +11,7 @@ const PlayerCommand = preload("res://player/player_command.gd")
 const PLAYER := preload("res://player/player.tscn")
 const ARENA := preload("res://arena/arena.tscn")
 const Maps = preload("res://arena/maps/maps.gd")
+const StillWatch = preload("res://film/still_watch.gd")
 const RifleView = preload("res://combat/rifle_view.gd")
 const WeaponGrips = preload("res://combat/weapons/body_grips.gd")
 # Where each gun ends on a body, by Tuning.Weapon.
@@ -24,6 +25,9 @@ const ShotEffects = preload("res://combat/shot_effects.gd")
 const HitEffects = preload("res://combat/hit_effects.gd")
 const GunAudio = preload("res://audio/gun_audio.gd")
 const MoveAudio = preload("res://audio/feedback/move_audio.gd")
+const FilmView = preload("res://film/film_view.gd")
+const FilmCameras = preload("res://film/film_cameras.gd")
+const FilmHud = preload("res://film/film_hud.gd")
 
 const DELAY_TICKS := 3 # about 50 ms
 const PEERS: Array[int] = [1, 2]
@@ -33,7 +37,9 @@ const TRACER_SIZE: Array[float] = [1.0, 2.2, 0.63, 0.0]
 const WIDE_DIRECTIONS: Array[Vector3] = [Vector3.FORWARD, Vector3.BACK, Vector3.RIGHT, Vector3.LEFT,
 	Vector3(1, 0, 1), Vector3(-1, 0, -1), Vector3(1, 0, -1), Vector3(-1, 0, 1)]
 
-enum Cam { CHASE_A, CHASE_B, SIDE, WIDE, SCRIPT }
+enum Cam { CHASE_A, CHASE_B, SIDE, WIDE, SCRIPT, FIRST_A, FIRST_B, OVERVIEW, TOP }
+# Where a first-person shot seems to leave from, in the eye's own space.
+const EYE_MUZZLE := Vector3(0.16, -0.14, -0.8)
 
 # A climber's places on each map: a point on the wall and the way it faces.
 const SPOTS := {
@@ -94,10 +100,17 @@ var _clock := 0.0 # film seconds, whatever the slow motion
 var _rematch_at := -1.0
 var _was: Array[Dictionary] = [{}, {}]
 var _anchor: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var still_watch: Array[StillWatch] = [StillWatch.new(), StillWatch.new()] # by slot; free fight only
 var _still: Array[float] = [0.0, 0.0]
 
 var _cam := Cam.WIDE
 var _picked := -1 # a camera chosen by key
+var _wide_view := FilmCameras.new()
+var _hud: FilmHud # none in the reel and the stills, which record a clean picture
+var _zoom_notch := 0.0
+var _feet: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _up_alive: Array[bool] = [false, false]
+var _hidden: Array[bool] = [false, false]
 var _cut_left := 0.0
 var _fresh_cut := true
 var _eye := Vector3(0, 20, 26)
@@ -141,6 +154,7 @@ func _ready() -> void:
 	add_child(_hit_fx)
 	for slot in 2:
 		bots.append(FightBot.new(41 + slot + 100 * seed_number, SKILLS[slot]))
+		bots[slot].pick_weapons = false
 		# Two seeds in three give one of them the sniper.
 		if seed_number % 3 == slot + 1:
 			bots[slot].primary = Tuning.Weapon.SNIPER
@@ -159,6 +173,11 @@ func _ready() -> void:
 	add_child(_camera)
 	_camera.make_current()
 	_cast_shape.radius = 0.3
+	_wide_view.setup(arena, _layout.BOUND)
+	if stills == "" and not reel:
+		_hud = FilmHud.new()
+		add_child(_hud)
+		set_view(FilmView.chosen)
 	Net.spawned.connect(_on_spawn)
 	Net.shot_fired.connect(_on_shot)
 	Net.eliminated.connect(_on_elimination)
@@ -202,10 +221,20 @@ func _make_player(slot: int, simulated: bool) -> Player:
 func _hide_owner_view(player: Player) -> void:
 	player.visible = false
 	player.carbine.visible = false
-	# The owner's back arms sit outside the player's visibility, so they go altogether.
-	if player._back_arms != null:
-		player._back_arms.free()
-		player._back_arms = null
+	# The owner's back arms sit outside the player's visibility: they sleep unless watched through.
+	_wake_arms(player, false)
+
+
+func _wake_arms(player: Player, on: bool) -> void:
+	var arms := player._back_arms
+	if arms == null:
+		return
+	var mode := Node.PROCESS_MODE_INHERIT if on else Node.PROCESS_MODE_DISABLED
+	if arms.process_mode != mode:
+		arms.process_mode = mode
+		arms.reset()
+	if not on:
+		(arms.get(&"_view") as Node3D).hide()
 
 
 # ---- the match, as the server and a client hear it
@@ -240,6 +269,7 @@ func _on_message(peer: int, event: String, args: Array) -> void:
 			_hide_owner_view(sims[who])
 			bots[who].reset(args[2])
 			_anchor[who] = sims[who].global_position
+			still_watch[who].clear()
 			_still[who] = 0.0
 			_was[who] = {}
 			stats.respawns += 1
@@ -289,11 +319,18 @@ func _on_shot(slot: int, origin: Vector3, end: Vector3, hit: bool, head: bool, w
 		if not hit:
 			_melee(origin, direction)
 		return
+	if _hud != null:
+		_hud.shot(origin, end, slot)
+	if direction.is_zero_approx():
+		return # a shot that ends at the eye has no line to draw
 	# The flash and the tracer start at the drawn rifle, not between the eyes.
 	var muzzle := Transform3D(Basis.looking_at(direction), origin + direction * 0.6 + Vector3.DOWN * 0.15)
 	var figure := copies[slot].figure
 	if figure != null and is_instance_valid(figure.get(&"_gun")):
 		muzzle = (figure.get(&"_gun") as Node3D).global_transform.translated_local(MUZZLES[weapon])
+	if slot == _eyes():
+		# Its body is not drawn: the shot leaves the gun in view.
+		muzzle = sims[slot].camera.global_transform.translated_local(EYE_MUZZLE)
 	# The same sizes of flash and tracer as the owner sees.
 	_effects.fire_muzzle(muzzle, 0.0, true, FLASH_SIZE[weapon])
 	if origin.distance_to(end) > 1.0:
@@ -421,6 +458,8 @@ func _count(slot: int, cmd: PlayerCommand, delta: float) -> void:
 		_anchor[slot] = at
 		_still[slot] = 0.0
 	stats.stuck[slot] = maxf(stats.stuck[slot], _still[slot])
+	if not bots[slot].scripted:
+		still_watch[slot].watch(sim, bots[slot].phase, delta)
 	if absf(at.x) > _layout.BOUND or absf(at.z) > _layout.BOUND or at.y < -0.5 or at.y > _layout.CEILING:
 		stats.outside += 1
 		if stats.outside == 1:
@@ -564,11 +603,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	match key.physical_keycode:
 		KEY_1, KEY_2, KEY_3, KEY_4:
-			_picked = key.physical_keycode - KEY_1
-			_cut_to(_picked)
+			set_view(FilmView.BOT_1 + key.physical_keycode - KEY_1)
 		KEY_0:
-			_picked = -1
-			_cut_left = 0.0
+			set_view(FilmView.DIRECTOR)
 		KEY_T:
 			Engine.time_scale = 1.0 if Engine.time_scale < 1.0 else 0.25
 		KEY_ESCAPE:
@@ -578,6 +615,71 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			else:
 				Engine.time_scale = 1.0
 				queue_free()
+
+
+func set_view(view: int) -> void:
+	if view == FilmView.DIRECTOR:
+		_picked = -1
+		_cut_left = 0.0
+		if _cam >= Cam.FIRST_A:
+			_cut_to(Cam.WIDE)
+		return
+	_picked = [Cam.FIRST_A, Cam.FIRST_B, Cam.OVERVIEW, Cam.TOP][view - FilmView.BOT_1]
+	_cut_to(_picked)
+
+
+func current_view() -> int:
+	if _picked >= Cam.FIRST_A:
+		return FilmView.BOT_1 + _picked - Cam.FIRST_A
+	return FilmView.DIRECTOR
+
+
+## The bot whose eyes are the camera, or -1.
+func _eyes() -> int:
+	return _cam - Cam.FIRST_A if _cam == Cam.FIRST_A or _cam == Cam.FIRST_B else -1
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	var wheel := event as InputEventMouseButton
+	if wheel != null and wheel.pressed and _cam == Cam.TOP:
+		if wheel.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_zoom_notch -= 0.15
+		elif wheel.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_zoom_notch += 0.15
+
+
+# Only the watched bot shows its own view; its picture for others is put away meanwhile.
+func _show_eyes() -> void:
+	var eyes := _eyes()
+	for slot in 2:
+		var sim := sims[slot]
+		var mine := slot == eyes
+		sim.visible = mine and sim.alive
+		sim.carbine.visible = mine and sim.alive
+		_wake_arms(sim, mine)
+		copies[slot].visible = copies[slot].alive and not mine
+		if mine and copies[slot]._back_arms != null:
+			(copies[slot]._back_arms.get(&"_view") as Node3D).hide()
+	var wanted: Camera3D = sims[eyes].camera if eyes >= 0 else _camera
+	# A new life makes a hidden player's camera current again.
+	if not wanted.current:
+		wanted.make_current()
+
+
+func _update_hud(delta: float) -> void:
+	if _hud == null or server.rules.lives.size() < 2:
+		return
+	var view_camera := get_viewport().get_camera_3d()
+	var space := get_world_3d().direct_space_state
+	for slot in 2:
+		_feet[slot] = copies[slot].view_position()
+		_up_alive[slot] = copies[slot].alive
+		_hidden[slot] = false
+		if _cam == Cam.OVERVIEW:
+			var ray := PhysicsRayQueryParameters3D.create(view_camera.global_position, _feet[slot] + Vector3.UP, 1)
+			_hidden[slot] = not space.intersect_ray(ray).is_empty()
+	_hud.refresh(view_camera, delta, current_view(), server.rules.state.rigs, server.rules.state.health,
+		server.rules.state.scores, _feet, _up_alive, _hidden)
 
 
 func _cut_to(cam: int) -> void:
@@ -619,17 +721,33 @@ func _process(delta: float) -> void:
 	for slot in 2:
 		_hear_arms(slot)
 		_movement[slot].update(copies[slot], delta)
-		sims[slot].visible = false
-		sims[slot].carbine.visible = false
-	# A new life makes the hidden player's camera current again.
-	if not _camera.current:
-		_camera.make_current()
+	_show_eyes()
+	_update_hud(real)
 	if quiet:
 		return
 	if not reel and stills == "" and _picked < 0:
 		_direct(real)
 	var pose: Array
+	var up := Vector3.UP
 	match _cam:
+		Cam.FIRST_A, Cam.FIRST_B:
+			return # the player places its own camera
+		Cam.OVERVIEW, Cam.TOP:
+			if _cam == Cam.OVERVIEW:
+				var size := get_viewport().get_visible_rect().size
+				pose = _wide_view.overview(copies[0].view_position(), copies[1].view_position(), real, _fresh_cut,
+					size.x / size.y, get_world_3d().direct_space_state)
+			else:
+				pose = _wide_view.top(_pan_keys(), _zoom_keys() + _zoom_notch / maxf(real, 0.001), real)
+				_zoom_notch = 0.0
+				up = Vector3.FORWARD
+			_fresh_cut = false
+			# These ease by themselves and stay above the roofs: no pull toward the walls.
+			_eye = pose[0]
+			_aim_at = pose[1]
+			_camera.fov = pose[2]
+			_camera.look_at_from_position(_eye, _aim_at, up)
+			return
 		Cam.CHASE_A, Cam.CHASE_B:
 			pose = _chase(_cam, real)
 		Cam.SIDE:
@@ -648,6 +766,15 @@ func _process(delta: float) -> void:
 	var eye := _pull_in(_aim_at, _eye)
 	if eye.distance_squared_to(_aim_at) > 0.01:
 		_camera.look_at_from_position(eye, _aim_at)
+
+
+func _pan_keys() -> Vector2:
+	return Vector2(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)),
+		float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W)))
+
+
+func _zoom_keys() -> float:
+	return float(Input.is_physical_key_pressed(KEY_Q)) - float(Input.is_physical_key_pressed(KEY_E))
 
 
 # As far from the subject toward the wanted place as the walls allow.
@@ -761,7 +888,9 @@ func _place(slot: int, feet: Vector3, yaw: float) -> void:
 	copies[slot].respawn(xform, rig)
 	# The server respawn message may still be in the queue dropped below: the copy would stay frozen.
 	_copy_life[slot] = _life[slot]
-	server._states[slot]["pos"] = feet
+	# None yet when its first state is still on the way: that one brings the place along.
+	if server._states.has(slot):
+		server._states[slot]["pos"] = feet
 	server._puppets[slot].global_position = feet
 	bots[slot].reset(rig)
 	_movement[slot].reset()

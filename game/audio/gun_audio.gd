@@ -73,6 +73,7 @@ const KNIFE_HEAVY_DISCHARGE: Array[AudioStream] = [preload("res://audio/gun/knif
 	preload("res://audio/gun/knife_heavy_discharge_2.wav")]
 const Place := preload("res://audio/place.gd")
 const Spatial := preload("res://audio/spatial.gd")
+const CLAW_GUARD := preload("res://audio/claw/guard.wav")
 const Tuning = preload("res://core/tuning.gd")
 enum { RIFLE, SNIPER, PISTOL, KNIFE, KNIFE_HEAVY } # the order of Tuning.Weapon
 const CASING_FALL := 0.4 # seconds from the bolt to the ground
@@ -82,6 +83,7 @@ const BOLT_AFTER: Array[float] = [0.42, 0.74] # seconds after somebody else's sn
 const TAIL_DELAY := 0.13 # longer than the time between shots, so only the last one rings out
 const TAIL_DB: Array[float] = [-15.0, -11.0, -18.0] # by gun; the sniper and pistol ring only in an environment
 const BED_DB := -38.0
+const BED_DUCK_DB := 6.0 # off the ambience while somebody else is heard moving
 const WALL_DISCHARGE_DB := -6.0 # a wall takes less of the charge than armour
 const DRAW_VOICES := 4 # in turn, so a lock does not cut off the one before it
 const STAB_THRUST_LEAD := 0.07 # the fist is hammered home over the end of the wind-up
@@ -119,6 +121,7 @@ var _far_charge: AudioStreamPlayer3D
 var _charges: Array[AudioStream] = [] # the slash's, the stab's
 var _discharges: Array[AudioStreamPlayer3D] = [] # the slash's, the stab's
 var _far_bolt: AudioStreamPlayer3D
+var _clang: AudioStreamPlayer3D # a shot on a claw or an arm
 var _bolt_times: Array[float] = [] # seconds until the opponent's bolt is pulled and pushed
 var _far_weapon := RIFLE # of the last shot or swing heard from somebody else
 
@@ -143,6 +146,8 @@ func _ready() -> void:
 		_remotes[index].max_db = -3.0
 		_remotes[index].max_polyphony = 4
 	_far_bolt = _player_3d(null, -8.0, 7.0, 45.0)
+	_clang = _player_3d(CLAW_GUARD, -4.0, 9.0, 90.0)
+	_clang.max_polyphony = 3
 	_switch = _player(null, -14.0, 1)
 	for _index in range(DRAW_VOICES):
 		_draws.append(_player(null, -14.0, 1))
@@ -202,6 +207,8 @@ func _apply_place() -> void:
 
 
 func _process(delta: float) -> void:
+	if _bed != null:
+		_bed.volume_db = move_toward(_bed.volume_db, BED_DB - (BED_DUCK_DB if Spatial.ducking() else 0.0), delta * 40.0)
 	if _tail_time > 0.0:
 		_tail_time -= delta
 		if _tail_time <= 0.0:
@@ -314,6 +321,15 @@ func draw_step(index: int, weapon := RIFLE) -> void:
 	_draw = (_draw + 1) % _draws.size()
 	voice.stream = pieces[index]
 	_play(voice)
+
+
+## A shot rings off a claw or an arm at `at`. It takes the place of the blade sound rung there just before.
+func claw_clang(at: Vector3) -> void:
+	if _clang == null:
+		return
+	for voice: AudioStreamPlayer3D in [_stabs[0], _heavy_stabs[0], _discharges[0], _discharges[1]]:
+		voice.stop()
+	_play_at(_clang, at)
 
 
 ## The blade meets armour or a wall at `at`. The heavy stab lands with its own weight.

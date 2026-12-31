@@ -10,6 +10,7 @@ const PlayerCommand = preload("res://player/player_command.gd")
 const Tuning = preload("res://core/tuning.gd")
 const Arena = preload("res://arena/arena.gd")
 const BotStreets = preload("res://film/bot_streets.gd")
+const BotEars = preload("res://film/bot_ears.gd")
 
 # What a climber does on walls, in turn. It finds a wall again whenever it is off one.
 const WALL_PLAN: Array[String] = ["climb", "corner", "dash", "transfer", "hang", "leap", "top"]
@@ -27,7 +28,22 @@ const PISTOL_RANGE := 15.0
 const VIEW_HALF := deg_to_rad(50.0)
 const DRIFT_TIME := 1.5 # the guess moves on with the last velocity this long
 const STALE := 2.0 # seconds without news
-const HEAR_RANGE := 30.0
+const DOUBT_SPEED := 6.0 # metres a second the place of an unseen foe grows vaguer
+const GOOD_NEWS := 7.0 # a place known to within this is worth acting on at once
+const TRACER_NEAR := 5.0 # a shot passing this close gives its line away exactly
+# The flank: how far off its aim must be to count as unaware, how near it turns a flank into a fight.
+const UNNOTICED := deg_to_rad(60.0)
+const TURNED := deg_to_rad(42.0)
+const FLANK_FIRE := 9.0
+const FLANK_FAR := 38.0
+const STILL_LIMIT := 0.36 # seconds within a metre of a place before the body is sent on
+const FEW := 0.45 # skill from which a bot knows a few movement techniques
+const ALL := 0.7 # and all of them
+const COAST_FUEL := 0.3
+const TRAIL := 24 # places remembered for that, one every third tick
+const SNIPER_CLOSE := 14.0 # nearer than this the sniper goes away
+const FOLLOW_UP := 27.0 # nearer than this the pistol comes out while the bolt is worked
+const SNIPER_RANGE := 22.0
 # The climber's ambush.
 const POST_TRIES := 48 # roofs weighed when picking the next one
 const SCAN_PER_TICK := 4 # wall candidates looked at each tick, two rays each
@@ -48,13 +64,14 @@ const TRAVEL_PHASES := ["route", "takeoff", "cruise"]
 const REEL_NEAR := 13.0
 const REEL_FAR := Tuning.LONG_REACH - 2.0
 const REEL_YAWS := [0.0, 0.22, -0.22, 0.5, -0.5]
-const REEL_PITCHES := [0.12, 0.34]
+const REEL_PITCHES := [0.12, 0.34, -0.22, 0.62]
 const FLIGHT_HEADINGS := [0.0, 0.65, -0.65, 1.25, -1.25, 1.9, -1.9]
-const OPENING_ANGLES := [-1.28, -0.86, -0.43, 0.24, 0.80, 1.30]
+const OPENING_ANGLES := [-1.0, -0.62, -0.28, 0.28, 0.62, 1.0] # off the line to their spawn
 
 var skill := 0.6 # 0 to 1: reaction and aim
 var armed := true
 var primary := Tuning.Weapon.RIFLE # or SNIPER
+var pick_weapons := true # chooses the primary anew each life; the film sets its own
 # The film's own hand on the bot for a set piece.
 var force_weapon := -1 # a weapon slot to hold
 var steady := false # no aiming error
@@ -86,7 +103,6 @@ var _descend_at := -9.0
 var _descending := false
 var _time := 0.0
 var _anchor := Vector3.ZERO
-var _anchor_time := 0.0
 var _start := Vector3.ZERO
 var _start_wall := Vector3.ZERO
 var _has_target := false
@@ -108,26 +124,70 @@ var _flight_way := Vector3.ZERO
 var _cut_stage := 0
 var _sample_at := 0.0
 var _sighted := 0.0
-var _escape_until := 0.0
-var _escape_way := Vector3.ZERO
+var used := {} # movement techniques done on purpose -> times
+var _coasting := false
+var _coast_since := 0.0
+var _coast_after := 0.0
+var _burning := false # catching a fall late on the engine
+var _steam_after := 0.0
+var _hauled := false # this haul over an edge has had its thought
+var _plant_was := INF
+var _plant_go := false
+var _corner_after := 0.0
+var _corner_until := 0.0
+var _corner_way := Vector3.ZERO
+var _braced := false
+var _brace := 0.0
+var _pull_since := -1.0
+var _swing_until := 0.0
+var _swing_go := false
+var _guard_after := 0.0
+var _trail := PackedVector3Array()
+var _trail_at := PackedFloat32Array()
+var _trail_next := 0
+var _trail_tick := 0
+var _shift_since := 0.0
+var _shift_from := Vector3.ZERO
+var _shift_wall := false
 
 var _known_age := 99.0 # since any news of the foe
 var _last_velocity := Vector3.ZERO
 var _placed := false
 var _foe_slot := -1
 var _listening := false
-var _heard_at := Vector3.INF
+var _ears := BotEars.new()
+var _news: Array = [] # [when it sinks in, place, error, how]
+var _me: Player
+var _evidence := Vector3.ZERO # the last place anything was seen or heard
+var _evidence_age := 0.0
+var _unsure := 6.0 # metres the guess may be off
+var _checked := PackedVector3Array()
+var _search_at := 0.0
+var _since_shot := 99.0
+var _held := -1
+var _follow_up := false # a sniper shot is being finished with the pistol
+var _foe_aim := Vector3.ZERO # where it looked, when last seen
+var _foe_busy := false # reloading, when last seen
+var _flanking := false
+var _flank_until := 0.0
+var _flank_after := 0.0
+var _opened_at := -9.0
+var _opened_health := 150
+var _shift_until := 0.0
+var _shift_way := Vector3.ZERO
+var _shift_up := false
+var _shift_along := Vector3.ZERO
+var _died_range := -1.0
+var found := {"sight": 0, "tracer": 0, "shot": 0, "sound": 0} # what ended a search, for the duel report
+var flanks := Vector2i.ZERO # attempted, landed
 var _hit := false # health dropped since the last tick
 var _under_fire := 99.0 # seconds since it did
 var _spotted := 0.0 # how long the foe has been seen aiming this way
 var _hold_fire := false
 var _opening := false
 var _strikes_hp := 150
-var _tricks := 0
-var _wait_for := 4.0
 var _still_since := 0.0
-var _rooted := Vector3.ZERO # the climber's place, whatever it is doing there
-var _rooted_since := 0.0
+var _rooted := Vector3.ZERO # the oldest place it has not left
 var _breaks := 0
 var _query := PhysicsRayQueryParameters3D.new()
 var _scan := -1
@@ -162,6 +222,7 @@ var _raid_time := 2.0
 var _raid_after := 0.0
 var _weave_at := 0.0
 var _bob := 0.0
+var _bob_at := 0.0
 var _lean := 0.0
 var _refuge := Vector3.ZERO # where a run would land now
 var _refuge_at := 0.0
@@ -200,6 +261,9 @@ func _init(seed_value: int = -1, how_good: float = 0.6) -> void:
 		seed_value = rng.randi() ^ Time.get_ticks_usec()
 	rng.seed = seed_value
 	skill = how_good
+	_trail.resize(TRAIL)
+	_trail_at.resize(TRAIL)
+	_trail_at.fill(INF)
 
 
 ## Clear sight and movement state, keeping only our own route history over lives.
@@ -212,18 +276,29 @@ func reset(rig: int) -> void:
 	_was_hurt = false
 	_burst = 0.0
 	_pause = 0.0
-	_anchor_time = 0.0
-	_rooted_since = _time
 	_known_age = 99.0
 	_last_velocity = Vector3.ZERO
 	_last_known = Vector3.ZERO
 	_placed = false
-	_heard_at = Vector3.INF
+	_ears.reset()
+	_news.clear()
+	_checked.clear()
+	_since_shot = 99.0
+	_foe_aim = Vector3.ZERO
+	_foe_busy = false
+	_flanking = false
+	_flank_after = 0.0
+	_opened_at = -9.0
+	_forget_trail()
+	_corner_until = 0.0
+	_coasting = false
+	_burning = false
+	if pick_weapons and not scripted:
+		_pick_weapon(rig)
 	_hit = false
 	_under_fire = 99.0
 	_spotted = 0.0
 	_hold_fire = false
-	_tricks = 0
 	_scan = -1
 	_sample_at = 0.0
 	_sighted = 0.0
@@ -233,7 +308,6 @@ func reset(rig: int) -> void:
 	_nav_timer = 0.0
 	_street_until = 0.0
 	_patrol = Vector3.ZERO
-	_escape_until = 0.0
 	_opening_index = -1
 	_post = Vector3.INF
 	_post_until = 0.0
@@ -263,10 +337,11 @@ func on_health(hp: int) -> void:
 		if hp <= 0 and not scripted and _opening_index >= 0:
 			_lost_opening = _rig * OPENING_ANGLES.size() + _opening_index
 			_death_place = _last_feet
+			_died_range = _flat(_last_known - _last_feet).length()
 			if _rig == Player.Rig.JETPACK:
 				_lost_plan = _plan
 				_died_flying = int(_was_flying)
-				var gap := _flat(_last_known - _last_feet).length()
+				var gap := _died_range
 				_range_bias = 4.0 if gap < 9.0 else (-4.0 if gap > 20.0 else 0.0)
 	health = hp
 
@@ -289,14 +364,48 @@ func _pick_plan() -> void:
 	_last_plan = _plan
 
 
-# Gunfire carries: it gives the shooter's place away, roughly.
-func _on_shot_heard(shooter: int, origin: Vector3, _end: Vector3, struck: bool, head_hit: bool,
+# The sniper on some lives: more often after dying far off, seldom after dying close with it in hand.
+func _pick_weapon(rig: int) -> void:
+	var chance := 0.35 if _streets == null else clampf(_streets.open_sight * 1.5, 0.28, 0.5)
+	if rig == Player.Rig.CLIMBER:
+		chance -= 0.05
+	if _died_range > 24.0:
+		chance += 0.25
+	elif _died_range >= 0.0 and _died_range < 10.0:
+		chance *= 0.6
+	primary = Tuning.Weapon.SNIPER if rng.randf() < chance else Tuning.Weapon.RIFLE
+
+
+# A shot leaves a tracer: near by, or across the view, its line leads back to the gun. Otherwise it is only heard.
+func _on_shot_heard(shooter: int, origin: Vector3, end: Vector3, struck: bool, head_hit: bool,
 		weapon: int, _killed: bool) -> void:
 	if struck and shooter == _my_slot:
 		# Its own hit marks, counted as a player counts them.
 		_foe_health -= int(Tuning.WEAPONS[weapon].head if head_hit else Tuning.WEAPONS[weapon].damage)
-	if not scripted and shooter == _foe_slot and weapon != Tuning.Weapon.KNIFE and weapon != Tuning.Weapon.KNIFE_HEAVY:
-		_heard_at = origin + Vector3.DOWN * Tuning.STAND_EYE
+		if _time - _opened_at < 1.5 and _opened_health - _foe_health >= 39:
+			flanks.y += 1
+			_opened_at = -9.0
+	if scripted or shooter != _foe_slot or not is_instance_valid(_me) or not _me.alive:
+		return
+	var eye := _me.get_eye_position()
+	var distance := eye.distance_to(origin)
+	if weapon in [Tuning.Weapon.KNIFE, Tuning.Weapon.KNIFE_HEAVY] and distance > 28.0:
+		return
+	var feet := origin + Vector3.DOWN * Tuning.STAND_EYE
+	var error := distance * lerpf(0.30, 0.12, skill) + 0.5
+	var how := "shot"
+	if Geometry3D.get_closest_point_to_segment(eye, origin, end).distance_to(eye) < TRACER_NEAR:
+		how = "tracer"
+		error = 0.8
+	else:
+		for along: float in [0.15, 0.5, 0.85]:
+			var at := origin.lerp(end, along)
+			if eye.distance_to(at) < 60.0 and _me.get_aim_direction().angle_to(at - eye) < VIEW_HALF and _clear(_me, eye, at):
+				how = "tracer"
+				error = maxf(1.5, distance * 0.06)
+				break
+	var off := Vector3(rng.randfn(), 0.0, rng.randfn()) * error * 0.7
+	_news.append([_time + reaction(), feet + off, error, how])
 
 
 func enter(next: String) -> void:
@@ -306,6 +415,9 @@ func enter(next: String) -> void:
 	done = false
 	_has_target = false
 	_pressed = false
+	_braced = false
+	_pull_since = -1.0
+	_swing_until = 0.0
 	_scan = -1
 	side = 1.0 if rng.randf() < 0.5 else -1.0
 
@@ -329,6 +441,7 @@ func drive(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	_my_slot = me.color_slot()
 	_foe_slot = foe.color_slot() if foe != null else -1
 	_perceive(me, foe, delta)
+	_me = me
 	_look = Vector3.ZERO
 	_move = Vector3.ZERO
 	_along = Vector3.ZERO
@@ -337,6 +450,8 @@ func drive(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 		reset(me.rig)
 	if not scripted and _opening_index < 0:
 		_pick_opening(me)
+	if not scripted:
+		_think_flank(me)
 	if me.rig == Player.Rig.JETPACK:
 		_jet(cmd, me, foe)
 	else:
@@ -350,19 +465,15 @@ func drive(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	_aim(cmd, me, foe, delta)
 	_steer(cmd, me)
 	_descending = cmd.descend
-	if not scripted and me.rig == Player.Rig.CLIMBER:
-		# Lying in wait is meant to be still.
-		if me.global_position.distance_squared_to(_rooted) > 0.36:
-			_rooted = me.global_position
-			_rooted_since = _time
-		if _time - _rooted_since > 1.8:
-			# One wait after another in the same place: that is long enough.
-			_rooted_since = _time - 1.0
-			_break_loose(cmd, me)
-		elif phase in ["wait", "strike"] and phase_time < 0.7:
-			_anchor_time = 0.0
-		else:
-			_unstick(cmd, me, delta)
+	if _rig == Player.Rig.CLIMBER and me.wall_climber.is_long_reach() and cmd.move.y > 0.0 \
+			and not (_braced and _time < _brace) and _time >= _swing_until:
+		cmd.move.y = 0.0 # back on the cable means the winch or the swing: only when it is meant
+	if _rig == Player.Rig.CLIMBER and _knows(FEW):
+		_climber_techniques(cmd, me)
+	if not scripted:
+		_keep_moving(cmd, me)
+	if cmd.fire:
+		_since_shot = 0.0
 
 
 # One of several ways to start a life: seldom the last ones, hardly ever the one that got it killed.
@@ -384,8 +495,8 @@ func _pick_opening(me: Player) -> void:
 	var feet := me.global_position
 	var ahead := _flat(_last_known - feet).normalized()
 	var way := ahead.rotated(Vector3.UP, OPENING_ANGLES[_opening_index])
-	_opening_way = _within(Vector3(feet.x, 0.0, feet.z) + way * rng.randf_range(0.3, 0.55) * _bounds)
-	_opening_until = _time + rng.randf_range(2.5, 6.0)
+	_opening_way = _within(Vector3(feet.x, 0.0, feet.z) + way * rng.randf_range(0.4, 0.65) * _bounds)
+	_opening_until = _time + rng.randf_range(2.0, 3.5)
 	_post_until = _time + rng.randf_range(0.0, 0.9)
 	if me.rig == Player.Rig.CLIMBER:
 		_patrol = _opening_way
@@ -448,19 +559,25 @@ func _can_see(me: Player, foe: Player) -> bool:
 
 func _perceive_fairly(me: Player, foe: Player, delta: float) -> void:
 	if not _placed:
-		# The familiar spawn is the first place to search.
+		# Where they start is known; everything after that has to be seen or heard.
 		_placed = true
 		var feet := me.global_position
 		var spawns: Array[Vector3] = _layout.SPAWNS
 		_last_known = spawns[1] if feet.distance_squared_to(spawns[0]) < feet.distance_squared_to(spawns[1]) else spawns[0]
+		_evidence = _last_known
+		_evidence_age = 0.0
+		_unsure = 6.0
 		_known_age = STALE
 	sees = foe != null and foe.alive and _can_see(me, foe)
 	_under_fire += delta
 	if _hit:
 		_under_fire = 0.0
 		_hit = false
+	_since_shot += delta
+	_evidence_age += delta
+	_unsure = minf(_unsure + DOUBT_SPEED * delta, 45.0)
 	if sees:
-		_seen_for += delta
+		_seen_for = minf(_seen_for + delta, reaction() + 0.3)
 		_sighted += delta
 		since_seen = 0.0
 	else:
@@ -471,20 +588,22 @@ func _perceive_fairly(me: Player, foe: Player, delta: float) -> void:
 	if sees and _seen_for >= reaction():
 		if _time >= _sample_at:
 			_sample_at = _time + AIM_SAMPLE
+			if _known_age >= STALE:
+				found["sight"] += 1
 			_known_age = 0.0
+			_evidence_age = 0.0
+			_unsure = 0.5
 			_last_known = foe.global_position
+			_evidence = _last_known
 			_last_velocity = foe.velocity
-			_foe_facing = _flat(foe.get_aim_direction()).normalized()
+			_foe_aim = foe.get_aim_direction()
+			_foe_facing = _flat(_foe_aim).normalized()
+			_foe_busy = (int(foe.get_net_state()["flags"]) & Player.FLAG_RELOAD) != 0
 		var at_me := me.global_position - _last_known
-		_spotted = _spotted + delta if foe.get_aim_direction().angle_to(at_me) < 0.35 else 0.0
+		_spotted = _spotted + delta if _foe_aim.angle_to(at_me) < 0.35 else 0.0
 	else:
 		_known_age += delta
-		if _heard_at != Vector3.INF and _heard_at.distance_to(me.global_position) < HEAR_RANGE:
-			var off := lerpf(4.0, 1.5, skill)
-			_last_known = _heard_at + Vector3(rng.randf_range(-off, off), 0.0, rng.randf_range(-off, off))
-			_last_velocity = Vector3.ZERO
-			_known_age = 0.0
-		elif _known_age < DRIFT_TIME and _last_velocity != Vector3.ZERO:
+		if _known_age < DRIFT_TIME and _last_velocity != Vector3.ZERO:
 			var next := _last_known + _last_velocity * delta
 			next.y = maxf(next.y, 0.0)
 			if _clear(me, _last_known + Vector3.UP, next + Vector3.UP):
@@ -492,22 +611,124 @@ func _perceive_fairly(me: Player, foe: Player, delta: float) -> void:
 				_last_velocity *= 1.0 - delta
 			else:
 				_last_velocity = Vector3.ZERO
-		# Nothing there, or nothing for too long: guess somewhere else and go and look.
-		var flat := Vector2(_last_known.x - me.global_position.x, _last_known.z - me.global_position.z)
-		if _known_age > 9.0 or (_known_age > 4.0 and flat.length() < 7.0):
-			# The middle is where a fight is likeliest.
-			_last_known = _lane_point()
-			for n in 2:
-				var other := _lane_point()
-				if other.length_squared() < _last_known.length_squared():
-					_last_known = other
-			_last_velocity = Vector3.ZERO
-			_known_age = STALE
-	_heard_at = Vector3.INF
+	_ears.listen(me, foe, _since_shot, lerpf(1.7, 0.9, skill), rng, delta)
+	if _ears.place != Vector3.INF and not (sees and _seen_for >= reaction()):
+		_news.append([_time + reaction(), _ears.place, _ears.error, "sound"])
+	while not _news.is_empty() and _news[0][0] <= _time:
+		var item: Array = _news.pop_front()
+		if not (sees and _seen_for >= reaction()):
+			_learn(item[1], item[2], item[3])
+	if _known_age > STALE and _time >= _search_at:
+		_search_at = _time + 0.3
+		_search(me)
+
+
+# Evidence of where they are, good to so many metres: it moves the guess by as much as it is better than it.
+func _learn(at: Vector3, error: float, how: String) -> void:
+	var gap := at.distance_to(_last_known)
+	if gap > 2.5 * (error + _unsure) or error <= 1.5:
+		_last_known = at
+		_unsure = error
+	else:
+		var trust := _unsure * _unsure / (_unsure * _unsure + error * error)
+		_last_known = _last_known.lerp(at, trust)
+		_unsure = maxf(sqrt(trust) * error, 1.0)
+	_evidence = _last_known
+	_evidence_age = 0.0
+	_last_velocity = Vector3.ZERO
+	if _unsure <= GOOD_NEWS:
+		if _known_age >= STALE:
+			found[how] += 1
+		_known_age = 0.0
+
+
+# Nobody where they were thought to be: the likeliest place near the last evidence that has not been looked at.
+func _search(me: Player) -> void:
+	var eye := me.get_eye_position()
+	var chest := _last_known + Vector3.UP * 1.1
+	var there := _flat(_last_known - me.global_position).length()
+	var looked := there < 4.0 or (there < 35.0 and me.get_aim_direction().angle_to(chest - eye) < VIEW_HALF * 0.6 \
+		and _clear(me, eye, chest))
+	if not looked:
+		return
+	_checked.append(_last_known)
+	if _checked.size() > 5:
+		_checked.remove_at(0)
+	var reach := clampf(10.0 + _evidence_age * 5.0, 12.0, 60.0)
+	var best := _last_known
+	var best_score := -INF
+	for n in 14:
+		var at := _lane_point() if n % 2 == 0 else _streets.posts[rng.randi_range(0, _streets.posts.size() - 1)]
+		var off := at.distance_to(_evidence)
+		var score := rng.randf() * 6.0 - maxf(0.0, off - reach) * 2.0 - off * 0.1 - at.distance_to(me.global_position) * 0.12
+		for old in _checked:
+			if at.distance_squared_to(old) < 81.0:
+				score -= 8.0
+		if score > best_score and not _clear(me, eye, at + Vector3.UP * 1.1):
+			best_score = score
+			best = at
+	_last_known = best if best_score > -INF else _lane_point()
+	_last_velocity = Vector3.ZERO
 
 
 func reaction() -> float:
-	return lerpf(0.46, 0.20, skill)
+	return maxf(lerpf(0.50, 0.17, skill), 0.16)
+
+
+# Seen by us and looking elsewhere, with no sign that it knows.
+func _unnoticed(me: Player) -> bool:
+	return sees and _known_age < 0.3 and _under_fire > 1.5 and _since_shot > 1.0 \
+		and _foe_aim.angle_to(me.global_position - _last_known) > UNNOTICED
+
+
+# Seen and unaware: get to its side or back before opening up. Turned on, or close enough, it fires.
+func _think_flank(me: Player) -> void:
+	var ready := sees and _seen_for >= reaction()
+	var gap := me.global_position.distance_to(_last_known)
+	if _flanking:
+		var angle := _foe_aim.angle_to(me.global_position - _last_known)
+		if since_seen > 1.6 or _known_age > 2.0:
+			_flanking = false
+			_flank_after = _time + 1.0
+			return
+		_hold_fire = true
+		if not ready:
+			return
+		var turned := angle < TURNED
+		if turned or _under_fire < 0.3 or gap < FLANK_FIRE or _time > _flank_until or (gap < FLANK_FIRE * 1.6 and _foe_busy):
+			_flanking = false
+			_flank_after = _time + 3.0
+			_hold_fire = false
+			_open_up()
+		return
+	if not ready or _time < _flank_after or me.carbine.weapon == Tuning.Weapon.SNIPER or not _unnoticed(me):
+		return
+	_flank_after = _time + 1.0
+	if gap < FLANK_FIRE:
+		flanks.x += 1
+		_flank_after = _time + 3.0
+		_open_up()
+	elif gap < FLANK_FAR and rng.randf() < lerpf(0.0, 1.1, skill):
+		flanks.x += 1
+		_flanking = true
+		_hold_fire = true
+		_flank_until = _time + lerpf(2.0, 4.5, skill)
+
+
+func _open_up() -> void:
+	_opening = true
+	_burst = 0.0
+	_pause = 0.0
+	_opened_at = _time
+	_opened_health = _foe_health
+
+
+# The place to open from: a few metres behind their back, on the side it is already nearer.
+func _flank_place(me: Player) -> Vector3:
+	var back := -_foe_facing
+	var off := _flat(me.global_position - _last_known)
+	var turn := clampf(back.signed_angle_to(off, Vector3.UP), -0.9, 0.9)
+	return _last_known + _flat(_last_velocity) * 0.4 + back.rotated(Vector3.UP, turn) * (FLANK_FIRE - 2.0)
 
 
 func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
@@ -519,7 +740,7 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	_error_time -= delta
 	_pause -= delta
 	if direction == Vector3.ZERO:
-		var tracking := scripted or (_seen_for >= reaction() and _sighted >= reaction() * 0.4)
+		var tracking := scripted or (_seen_for >= reaction() and _sighted >= 0.15)
 		if claw != Vector3.INF:
 			shooting = true
 			rate = lerpf(3.5, 7.5, skill)
@@ -527,10 +748,13 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 			direction = me.get_eye_position().direction_to(claw)
 		elif armed and foe != null and foe.alive and since_seen < 0.35 and (tracking or not sees and _known_age < 0.35):
 			shooting = sees and tracking
-			rate = lerpf(3.5, 7.5, skill)
+			rate = lerpf(3.5, 9.0, skill)
 			if aim_head >= 0:
 				_head = aim_head == 1
 			var at := _last_known
+			if not scripted:
+				# Led by what was seen of its speed; a change of it is caught at the next look.
+				at += _last_velocity * minf(_known_age + AIM_SAMPLE - maxf(_sample_at - _time, 0.0), 0.2) * lerpf(0.2, 1.0, skill)
 			at += Vector3.UP * (Tuning.STAND_HEIGHT - 0.2 if _head else 1.1)
 			if not sees:
 				shooting = false
@@ -541,13 +765,17 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 			if foe != null and _known_age < 3.0:
 				direction = me.get_eye_position().direction_to(_last_known + Vector3.UP)
 			elif not scripted:
-				direction = direction.rotated(Vector3.UP, sin(_time * 2.2) * 0.9)
 				if me.mode == Player.Mode.FLY:
-					direction = direction.normalized() + Vector3.DOWN * 0.3 # the climber is below
+					# Flown sideways, watching where the climber should be: the engine is quicker that way too.
+					var off := direction.signed_angle_to(_flat(_last_known - me.global_position), Vector3.UP)
+					direction = direction.normalized().rotated(Vector3.UP, clampf(off, -1.4, 1.4) + sin(_time * 2.2) * 0.35)
+					direction += Vector3.DOWN * 0.3 # it is mostly below
+				else:
+					direction = direction.rotated(Vector3.UP, sin(_time * 2.2) * 0.9)
 		elif not scripted and _known_age > STALE:
 			# No news: look about, mostly towards where they were.
 			direction = me.get_eye_position().direction_to(_last_known + Vector3.UP).rotated(Vector3.UP,
-				sin(_time * 1.7) * 1.3)
+				sin(_time * 1.7) * _doubt_angle(me))
 		else:
 			direction = me.get_eye_position().direction_to(_last_known + Vector3.UP)
 	if direction.length_squared() < 0.001:
@@ -573,10 +801,16 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 	if not sees and magazine > 0 and carbine.ammo < magazine * 0.4 and not carbine.is_reloading() and since_seen > 0.8:
 		cmd.reload_pressed = true
 	# A sniper goes to the scope as soon as the foe is there; it is no use from the hip.
+	if held != _held:
+		# Another gun in hand does not wait for the last one's bolt; the gun itself knows when it can fire.
+		_held = held
+		_pause = 0.0
 	shooting = shooting and not _hold_fire
-	cmd.ads = held == Tuning.Weapon.SNIPER and shooting
+	cmd.ads = shooting and (held == Tuning.Weapon.SNIPER or held in [Tuning.Weapon.RIFLE, Tuning.Weapon.PISTOL] and me.global_position.distance_to(target) > 7.0)
 	if not shooting or carbine.is_reloading() or carbine.is_switching() or (not scripted and cmd.weapon >= 0):
 		_burst = 0.0
+		if held == Tuning.Weapon.SNIPER:
+			cmd.ads = shooting and not carbine.is_reloading()
 		return
 	var distance := me.global_position.distance_to(target)
 	var width := atan2((Tuning.HIT_RADIUS if claw == Vector3.INF else _claw_width) * 1.6, maxf(distance, 1.0))
@@ -593,47 +827,68 @@ func _aim(cmd: PlayerCommand, me: Player, foe: Player, delta: float) -> void:
 		return
 	if absf(off_yaw) > width + 0.02 or absf(off_pitch) > width * 1.6 + 0.02:
 		return
-	if not scripted and me.mode == Player.Mode.FLY and _flight_turning(me) and absf(off_yaw) > 0.012:
-		return
 	if held == Tuning.Weapon.RIFLE:
 		if _burst <= 0.0:
-			_burst = rng.randf_range(0.35, 1.0)
+			# Near, it holds the trigger; far, short bursts that let the recoil settle.
+			var far := clampf((distance - 8.0) / 22.0, 0.0, 1.0)
+			_burst = lerpf(1.3, 0.4, far) * rng.randf_range(0.8, 1.2)
+			if _foe_busy:
+				_burst = maxf(_burst, 1.0)
 			if claw != Vector3.INF:
 				claw_bursts += 1
 				_burst = 1.0 # it takes most of a second to break
-			_head = rng.randf() < skill * 0.3
+			_head = rng.randf() < skill * (0.7 if _sweep(me) < 0.3 else 0.25)
 			if _opening:
 				# Braced and unnoticed: the first burst goes to the head.
 				_opening = false
 				_head = true
-				_burst = 0.6
+				_burst = 1.1
 		cmd.fire = true
-		cmd.ads = distance > 18.0
 		_burst -= delta
 		if _burst <= 0.0:
 			_bursts_here += 1
-			_pause = rng.randf_range(0.15, 0.45)
+			_pause = (0.32 if distance > 14.0 else 0.12) * rng.randf_range(0.8, 1.3) * lerpf(2.2, 0.9, skill)
 	elif held == Tuning.Weapon.PISTOL or carbine.is_scoped():
 		# One pull of the trigger at a time.
 		cmd.fire = true
-		_head = rng.randf() < skill * 0.3
-		_pause = float(Tuning.WEAPONS[held].interval) + rng.randf_range(0.05, 0.25)
+		if held == Tuning.Weapon.SNIPER:
+			_bursts_here += 1
+			_follow_up = distance < FOLLOW_UP
+		_head = rng.randf() < skill * (0.7 if _sweep(me) < 0.4 else 0.3)
+		_pause = float(Tuning.WEAPONS[held].interval) + rng.randf_range(0.01, 0.09) * lerpf(5.0, 1.0, skill)
 
 
 # The hand's wander, larger on the move and against a fast foe.
 func _steady_error(me: Player, delta: float, still := false) -> void:
 	if _error_time <= 0.0:
 		_error_time = 0.18
-		# Steady flight carries the gun smoothly; feet, pulls and turns shake it more.
-		var smooth: bool = not scripted and me.mode == Player.Mode.FLY and not _flight_turning(me)
-		var spread := lerpf(0.058, 0.012, skill) * (1.0 + me.velocity.length() / (26.0 if smooth else 14.0)
-			+ (0.0 if still else _last_velocity.length() / 15.0))
-		if not scripted and me.mode == Player.Mode.FLY and _flight_turning(me):
-			spread += 0.025
+		# A target crossing the sights is harder the quicker it crosses; hard turns shake the gun.
+		var spread := lerpf(0.070, 0.005, skill) + (0.0 if still else _sweep(me) * lerpf(0.130, 0.012, skill))
+		if me.carbine.is_scoped():
+			spread *= 0.35 # the scope shows the error, and one shot is taken with care
+		elif not scripted and me.mode == Player.Mode.FLY and _flight_turning(me):
+			spread += lerpf(0.030, 0.0, skill)
+		elif not scripted and me.mode != Player.Mode.FLY:
+			# Pulls and strides throw the gun about; the engine carries it smoothly.
+			spread += lerpf(0.030, 0.007, skill) * me.velocity.length() / Tuning.CLIMB_SPEED
+		if scripted:
+			spread = lerpf(0.058, 0.012, skill) * (1.0 + me.velocity.length() / 14.0 + _last_velocity.length() / 15.0)
 		_error_goal = Vector2(rng.randfn(), rng.randfn()) * spread
 	_error = _error.lerp(_error_goal, 1.0 - exp(-12.0 * delta))
 	if steady:
 		_error = Vector2.ZERO
+
+
+# How fast the foe crosses the view, in radians a second.
+func _sweep(me: Player) -> float:
+	var to := _last_known - me.global_position
+	var distance := maxf(to.length(), 2.0)
+	return (_last_velocity - me.velocity).slide(to.normalized()).length() / distance if to != Vector3.ZERO else 0.0
+
+
+# How wide to look about for a foe known only roughly.
+func _doubt_angle(me: Player) -> float:
+	return clampf(atan2(_unsure, maxf(_last_known.distance_to(me.global_position), 1.0)), 0.06, 1.2)
 
 
 # The claw of a long reach, when it is the better thing to shoot: the body is out of sight, or it is being
@@ -717,14 +972,19 @@ func _choose_weapon(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 	if foe != null and foe.alive and since_seen < 0.5:
 		near = me.global_position.distance_to(foe.global_position if scripted else _last_known)
 	var want := 0
+	var sniping: bool = primary == Tuning.Weapon.SNIPER and not scripted
+	if since_seen > 1.0:
+		_follow_up = false
 	if near < (KNIFE_REACH + 1.0 if held == Tuning.Weapon.KNIFE else KNIFE_REACH):
 		want = 2
+	elif sniping and (near < (SNIPER_CLOSE if held == Tuning.Weapon.SNIPER else SNIPER_CLOSE + 4.0) or _follow_up and near < FOLLOW_UP + 4.0) and carbine.weapon_ammo(Tuning.Weapon.PISTOL) > 0:
+		want = 1
 	elif carbine.weapon_ammo(primary) == 0:
 		# Already in hand, the pistol stays until the fight moves off; then the primary is reloaded.
 		var close := near < PISTOL_RANGE or (held == Tuning.Weapon.PISTOL and since_seen < 1.2)
 		if close and carbine.weapon_ammo(Tuning.Weapon.PISTOL) > 0:
 			want = 1
-	if not scripted and _seen_for < reaction() and _known_age > STALE and _under_fire > 3.0 and _travel_pays(me):
+	if not scripted and _seen_for < reaction() and _known_age > STALE and _evidence_age > 6.0 and _under_fire > 6.0 and _travel_pays(me):
 		want = 2
 	var wanted := primary
 	if want == 1:
@@ -744,7 +1004,7 @@ func _travel_pays(me: Player) -> bool:
 	var knife: Dictionary = Tuning.WEAPONS[Tuning.Weapon.KNIFE]
 	var gun: Dictionary = Tuning.WEAPONS[primary]
 	var length := _flat(_patrol - me.global_position).length()
-	var speed := Tuning.FLIGHT_SPEED if me.mode == Player.Mode.FLY else Tuning.GROUND_SPEED
+	var speed := length / maxf(_flight_time(me.global_position, _patrol), 0.01) if me.mode == Player.Mode.FLY else Tuning.GROUND_SPEED
 	if me.rig == Player.Rig.CLIMBER:
 		speed = Tuning.CLIMB_SPEED
 	var saved := length / speed * (1.0 / float(gun.speed) - 1.0 / float(knife.speed))
@@ -866,15 +1126,22 @@ func _fly_route(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 	if not me.jetpack.flying:
 		_cut_stage = 0
 		if me.mode == Player.Mode.GROUND:
-			_on_foot(cmd, me)
+			_coasting = false
+			_burning = false
+			if not _touch_and_go(cmd, me):
+				_on_foot(cmd, me)
 			return
-		# Falling: steer for the post, and start the engine to leave or when the fall would miss.
-		_move = _flat(_post - feet)
-		var off := _move.length_squared()
-		var leaving := phase == "takeoff" and off > 6.0
-		if fuel >= 0.3 and off > 1.0 and (leaving and me.velocity.y < 3.0 or me.velocity.y < 0.0 and feet.y < _post.y + 1.0):
-			cmd.jump = true
-			cmd.jump_pressed = true
+		_fall(cmd, me)
+		return
+	if _coasting:
+		_move = _flat(me.velocity)
+		_cut_engine(cmd)
+		return
+	if _burning:
+		# Late burn: up held until the fall is caught, and the pressure goes out the way it is headed.
+		_burning = me.velocity.y < -1.0
+		_move = _flat(_post - feet) if phase != "raid" else _flight_way
+		cmd.ascend = true
 		return
 	if phase == "takeoff" or phase == "perch":
 		enter("cruise")
@@ -963,7 +1230,14 @@ func _travel(cmd: PlayerCommand, me: Player) -> void:
 		_move = _braked_wish(me, flat)
 		_set_descend(cmd, true)
 		return
-	var climb_room := _climb_to(cmd, me, minf(_post.y + 1.8, _ceiling - 0.8))
+	if _may_coast(me, flat):
+		_coast("dead stick")
+		_move = flat
+		_cut_engine(cmd)
+		return
+	# A long way is flown in waves: up on the engine, on without it.
+	var above := 4.6 if _knows(FEW) and flat.length() > 14.0 else 1.8
+	var climb_room := _climb_to(cmd, me, minf(_post.y + above, _ceiling - 0.8))
 	if _time >= _nav_timer:
 		_nav_timer = _time + 0.16
 		var blocked_ahead := not _flight_clear(me, feet, feet + flat.limit_length(4.0))
@@ -996,18 +1270,40 @@ func _climb_to(cmd: PlayerCommand, me: Player, height: float) -> bool:
 
 # The share of a tank a flight between two places takes, on the safe side.
 func _fuel_to(from: Vector3, to: Vector3) -> float:
-	return (_flat(to - from).length() / (Tuning.FLIGHT_SPEED * 0.8)
+	return (_flight_time(from, to) / 0.8
 		+ maxf(0.0, to.y - from.y) / Tuning.FLIGHT_RISE_SPEED + 0.4) / Tuning.FLIGHT_FUEL_TIME
+
+
+# Seconds of level flight with the view on where the climber should be: the more sideways, the quicker, once
+# the bonus has built up.
+func _flight_time(from: Vector3, to: Vector3) -> float:
+	var way := Vector2(to.x - from.x, to.z - from.z)
+	var length := way.length()
+	if length < 0.01:
+		return 0.0
+	var view := Vector2(_last_known.x - from.x, _last_known.z - from.z).normalized()
+	var ahead := way.dot(view) / length
+	var bonus := Tuning.FLIGHT_STRAFE_BONUS * (1.0 - ahead * ahead)
+	return length / (Tuning.FLIGHT_SPEED * (1.0 + bonus)) + bonus * Tuning.FLIGHT_STRAFE_RAMP * 0.5
 
 
 # ---- the attack run: round the climber from above, firing, never the same way for long
 
 func _plan_range() -> float:
+	if primary == Tuning.Weapon.SNIPER:
+		# With the pistol out it comes in to finish.
+		return SNIPER_RANGE if _me == null or _me.carbine.weapon == Tuning.Weapon.SNIPER else 12.0
 	return float(JET_PLANS[_plan].range) + _range_bias
 
 
 func _may_raid(me: Player, foe: Player) -> bool:
-	if foe == null or not sees or _seen_for < reaction() or _time < _raid_after:
+	if foe == null or not sees or _seen_for < reaction():
+		return false
+	if _flanking:
+		_refuge = _landing(me)
+		_refuge_at = _time + 0.35
+		return me.jetpack.fuel > _fuel_to(me.global_position, _refuge) + 0.2
+	if _time < _raid_after:
 		return false
 	if _flat(_last_known - me.global_position).length_squared() > 32.0 * 32.0 or me.carbine.weapon == Tuning.Weapon.KNIFE:
 		return false
@@ -1024,7 +1320,7 @@ func _start_raid() -> void:
 	enter("raid")
 	_raid_hp = health
 	_raid_time = float(JET_PLANS[_plan].burn) * lerpf(0.55, 1.0, skill) * rng.randf_range(0.8, 1.2)
-	if health < HURT_HEALTH:
+	if health < HURT_HEALTH and not _flanking:
 		_raid_time *= 0.6
 	_weave_at = 0.0
 	_nav_timer = 0.0
@@ -1043,9 +1339,9 @@ func _raid(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 		_refuge_at = _time + 0.35
 		_refuge = _landing(me)
 	var chasing := _fleeing(me)
-	var low := me.jetpack.fuel < _fuel_to(feet, _refuge) + 0.12
+	var low := me.jetpack.fuel < _fuel_to(feet, _refuge) + 0.14
 	var beaten := _raid_hp - health >= lerpf(90.0, 32.0, skill) and health < _foe_health
-	var finishing := sees and _foe_health < minf(health, 80.0)
+	var finishing := _flanking or sees and (_foe_health < minf(health, 80.0) or _foe_busy)
 	if low or beaten or since_seen > 1.2 or (phase_time > _raid_time and not chasing and not finishing):
 		_raid_after = _time + rng.randf_range(0.6, 1.4) * lerpf(4.0, 1.0, skill)
 		_nav_timer = 0.0
@@ -1058,9 +1354,19 @@ func _raid(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 			enter("land")
 		_travel(cmd, me)
 		return
+	if _shot_off_the_stick(me):
+		_coast("dead-stick shot")
+		_move = _flight_way
+		_cut_engine(cmd)
+		return
+	if _knows(ALL) and _under_fire < 0.1 and _time >= _steam_after and _flat(me.velocity).length() > 9.0:
+		# Steam turn: shot at, it throws itself back the other way.
+		_steam_after = _time + rng.randf_range(1.3, 2.2)
+		_weave_at = _time
+		_nav_timer = _time
+		_note_used("steam turn under fire")
 	if _time >= _weave_at:
 		_weave_at = _time + rng.randf_range(0.8, 1.7) * lerpf(2.0, 1.0, skill)
-		_bob = rng.randf_range(-2.5, 2.5)
 		_lean = rng.randf_range(-0.35, 0.35)
 		side = -side
 		if _known_age < 0.5 and rng.randf() < skill * 0.6:
@@ -1069,19 +1375,25 @@ func _raid(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 			var off := _foe_facing.signed_angle_to(away, Vector3.UP)
 			if absf(off) > 0.5:
 				side = -signf(off)
+	if _time >= _bob_at:
+		# Up and down in its own time, so that no line leads it for long.
+		_bob_at = _time + rng.randf_range(0.35, 0.8) * lerpf(2.0, 1.0, skill)
+		_bob = rng.randf_range(1.0, 3.0) * (-1.0 if _bob > 0.0 else 1.0)
 	if _time >= _nav_timer:
 		_nav_timer = _time + 0.12
 		_flight_way = _raid_heading(me, chasing)
 	_move = _flight_way
-	var height := minf(maxf(_last_known.y, 0.0) + float(JET_PLANS[_plan].height) + _bob, _ceiling - 0.8)
+	var height := minf(maxf(_last_known.y, 0.0) + (4.0 if _flanking else float(JET_PLANS[_plan].height) + _bob), _ceiling - 0.8)
 	_climb_to(cmd, me, height if _flight_way != Vector3.ZERO else _ceiling - 0.8)
-	if not cmd.ascend and feet.y > height + 1.0 and _clear(me, feet, feet + Vector3.DOWN * 3.0):
+	if not cmd.ascend and feet.y > height + 0.6 and _clear(me, feet, feet + Vector3.DOWN * 3.0):
 		_set_descend(cmd, true)
 
 
 # Sideways to the climber, in or out to the range of the plan, where there is room and it stays in sight.
 func _raid_heading(me: Player, chasing: bool) -> Vector3:
 	var feet := me.global_position
+	if _flanking:
+		return _open_heading(me, _flat(_flank_place(me) - feet).normalized() * 6.0)
 	var centre := _last_known + _flat(_last_velocity) * 0.4
 	var to := _flat(centre - feet)
 	var ahead := to.normalized()
@@ -1108,6 +1420,8 @@ func _raid_heading(me: Player, chasing: bool) -> Vector3:
 func _takeoff_fuel(me: Player) -> float:
 	if _fled or _known_age < 1.0 and me.global_position.distance_squared_to(_last_known) < 49.0:
 		return 0.4
+	if _flanking:
+		return 0.45
 	if _bare:
 		return 0.5
 	return 0.65 if sees else lerpf(0.95, 0.8, skill)
@@ -1150,7 +1464,7 @@ func _perch(cmd: PlayerCommand, me: Player) -> void:
 	if _time >= _peek_until:
 		_peek = not _peek
 		_peek_until = _time + (rng.randf_range(0.7, 1.1) * lerpf(1.8, 1.1, skill) if _peek else rng.randf_range(0.5, 1.1))
-	if (_time >= _post_until or _bare or _time - _still_since > 1.6) and me.jetpack.fuel >= _takeoff_fuel(me):
+	if (_time >= _post_until or _bare or _flanking or _time - _still_since > 1.6) and me.jetpack.fuel >= _takeoff_fuel(me):
 		_next_post(me, _time < _opening_until)
 	if _bare:
 		_move = _dodge(cmd, me)
@@ -1171,7 +1485,7 @@ func _perch(cmd: PlayerCommand, me: Player) -> void:
 	if not sees and _known_age > 0.35:
 		# Sweep the way they are likely to come.
 		_look = me.get_eye_position().direction_to(_last_known + Vector3.UP).rotated(Vector3.UP,
-			sin(_time * 1.7) * 0.9)
+			sin(_time * 1.7) * minf(_doubt_angle(me), 0.9))
 
 
 # Sorts the footing about it into what the climber can see and what it cannot, from where it is thought to be.
@@ -1265,6 +1579,10 @@ func _next_post(me: Player, opening: bool) -> void:
 	var want := _plan_range() + (4.0 if hurt else 0.0)
 	var behind := float(JET_PLANS[_plan].behind) * skill if _known_age < 3.0 else 0.0
 	var noise := lerpf(10.0, 3.0, skill)
+	var watch := PackedVector3Array()
+	if primary == Tuning.Weapon.SNIPER:
+		for i in 3:
+			watch.append(theirs + Vector3.FORWARD.rotated(Vector3.UP, rng.randf() * TAU) * 9.0)
 	var best := Vector3.INF
 	var best_score := -INF
 	for n in POST_TRIES:
@@ -1276,7 +1594,7 @@ func _next_post(me: Player, opening: bool) -> void:
 		var range_to := _flat(at - _last_known).length()
 		var score := rng.randf() * noise + mini(_streets.cover[index], 4) * (2.0 if hurt else 1.2) \
 			+ minf(at.y - _last_known.y, 8.0) * 0.45 - absf(range_to - want) * 0.35 - away * 0.06
-		if range_to < 7.0:
+		if range_to < (14.0 if primary == Tuning.Weapon.SNIPER else 7.0):
 			score -= 8.0
 		if behind > 0.0:
 			score -= _foe_facing.dot(_flat(at - _last_known).normalized()) * behind
@@ -1288,10 +1606,15 @@ func _next_post(me: Player, opening: bool) -> void:
 		if opening:
 			var off := absf(ahead.signed_angle_to(_flat(at - feet), Vector3.UP) - OPENING_ANGLES[_opening_index])
 			score += 16.0 - off * 24.0 - absf(away - 18.0) * 0.3
-		if score <= best_score - 4.0:
+		if score <= best_score - (10.0 if primary == Tuning.Weapon.SNIPER else 4.0):
 			continue
-		if _clear(me, at + Vector3.UP * Tuning.STAND_EYE, theirs) != hurt:
+		var eye := at + Vector3.UP * Tuning.STAND_EYE
+		if _clear(me, eye, theirs) != hurt:
 			score += 4.0
+		if primary == Tuning.Weapon.SNIPER:
+			# A sniper wants the ways out of there under its eye too.
+			for way in watch:
+				score += 2.0 if _clear(me, eye, way) else 0.0
 		if score > best_score:
 			best_score = score
 			best = at
@@ -1370,18 +1693,18 @@ func _climber(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 	var on_wall := mode == Player.Mode.WALL
 	var normal := me.wall_n
 	if not scripted:
-		if _time < _escape_until:
-			_move = _escape_way
-			return
 		if phase == "reel":
 			_reel_in(cmd, me)
 			return
 		_ambush(me, foe)
-		if phase not in ["wait", "strike"] and _plan_reel(me):
+		if _throw_guard(me) or phase != "strike" and _plan_reel(me):
 			_reel_in(cmd, me)
 			return
-		if phase in ["wait", "strike"]:
-			_lie(cmd, me)
+		if phase == "strike":
+			_strafe(cmd, me)
+			return
+		if phase == "sneak":
+			_sneak(cmd, me)
 			return
 		var over := phase_time > float(LIMITS.get(phase, 2.0))
 		var trick := phase in WALL_PLAN
@@ -1407,11 +1730,6 @@ func _climber(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 			ended = ended or (move and _pressed and mode != Player.Mode.TRANSFER and phase_time > 0.25)
 			ended = ended or (off and phase_time > (0.1 if move else 0.3))
 			var roofed := off and mode == Player.Mode.GROUND and feet.y > 2.0 and phase_time > 0.1
-			if ended and on_wall:
-				_tricks += 1
-				if _tricks >= 2 and _hidden_here(me):
-					_lie_in_wait()
-					return
 			if ended or roofed:
 				if roofed:
 					enter("roof")
@@ -1517,7 +1835,10 @@ func _plan_reel(me: Player) -> bool:
 			or me.arm_phase != Player.ArmPhase.NONE:
 		return false
 	var feet := me.global_position
-	var to := _flat((_patrol if phase == "route" and _patrol != Vector3.ZERO else _last_known) - feet)
+	var aim_at := _patrol if phase == "route" and _patrol != Vector3.ZERO else _last_known
+	if phase == "sneak":
+		aim_at = _flank_place(me)
+	var to := _flat(aim_at - feet)
 	if to.length() < REEL_NEAR + 2.0:
 		_reel_after = _time + 0.5
 		return false
@@ -1533,7 +1854,7 @@ func _plan_reel(me: Player) -> bool:
 		var at: Vector3 = hit["position"]
 		var gain := to.length() - _flat(feet + to - at).length()
 		var score := gain + minf(at.y, 12.0) * 0.6 + rng.randf() * 3.0
-		if eye.distance_to(at) >= REEL_NEAR and gain > 7.0 and absf((hit["normal"] as Vector3).y) < 0.1 and score > _scan_score:
+		if eye.distance_to(at) >= REEL_NEAR and gain > 7.0 and (at.y > 1.5 or to.length() < 25.0) and score > _scan_score:
 			_scan_score = score
 			goal = at
 	if _reel_scan < REEL_YAWS.size() * REEL_PITCHES.size():
@@ -1558,6 +1879,10 @@ func _reel_in(cmd: PlayerCommand, me: Player) -> void:
 			_has_target = true
 			long_reaches += 1
 		cmd.grab = true
+		if _knows(ALL):
+			_ride(cmd, me)
+			if cmd.move != Vector2.ZERO:
+				return
 	elif _has_target or phase_time > (0.9 if not _pressed else float(LIMITS.reel)) or climber.long_ready() < 1.0:
 		# There, broken, or never got away. From a wall it goes on up to the roof more often than not.
 		var climbs := me.mode == Player.Mode.WALL
@@ -1667,7 +1992,7 @@ func _step_scan(me: Player) -> bool:
 				var score := rng.randf() * 3.0 + minf(at.y, 8.0) * 0.3
 				if not _clear(me, theirs, at + normal * Tuning.WALL_STANDOFF):
 					score += 12.0 if health < HURT_HEALTH else 8.0
-				score -= absf(at.distance_to(_last_known) - 13.0) * 0.35
+				score -= absf(at.distance_to(_last_known) - (SNIPER_RANGE if primary == Tuning.Weapon.SNIPER else 13.0)) * 0.35
 				# Below them, and behind the way they were going.
 				score += clampf(_last_known.y + 1.0 - at.y, -4.0, 2.0)
 				if _last_velocity.length_squared() > 4.0:
@@ -1693,17 +2018,6 @@ func _step_scan(me: Player) -> bool:
 
 # ---- the climber's ambush
 
-func _hidden_here(me: Player) -> bool:
-	return not sees and not _clear(me, _last_known + Vector3.UP * Tuning.STAND_EYE, me.global_position + Vector3.UP * 1.1)
-
-
-func _lie_in_wait() -> void:
-	enter("wait")
-	_tricks = 0
-	_wait_for = rng.randf_range(1.5, 4.5)
-	_scan = -1
-
-
 # Out of sight again: round a corner or over to another face, in turn.
 func _break_off(me: Player) -> void:
 	var next := "route"
@@ -1712,7 +2026,6 @@ func _break_off(me: Player) -> void:
 		next = "corner" if _breaks % 2 == 1 else "transfer"
 	enter(next)
 	goal = Vector3.ZERO
-	_tricks = 0
 	if next == "route":
 		_patrol = _cover_point(me)
 
@@ -1723,68 +2036,424 @@ func _behind_of(me: Player, foe: Player) -> bool:
 	return Vector2(facing.x, facing.z).normalized().dot(Vector2(to.x, to.z).normalized()) < -cos(Tuning.KNIFE_BACK_ANGLE)
 
 
-# Whether the foe is in no state to answer: landed, coming down, facing elsewhere, or on top of us.
-func _committed(me: Player, foe: Player) -> bool:
-	var away := me.global_position - foe.global_position
-	var distance := away.length()
-	if distance < 8.0:
-		return true
-	if distance > 28.0:
-		return false
-	return (foe.mode == Player.Mode.GROUND or foe.velocity.y < -3.0
-		or foe.get_aim_direction().angle_to(away) > deg_to_rad(65.0))
-
-
 # When to open fire and when to break off.
 func _ambush(me: Player, foe: Player) -> void:
 	var ready := foe != null and sees and _seen_for >= reaction()
-	# Found out, or shot: no point in lying still.
-	var found := _spotted > 0.35 or _under_fire < 0.6
+	if _flanking:
+		if phase != "sneak" and phase != "reel":
+			enter("sneak")
+			_scan = -1
+		return
+	if phase == "sneak" and not ready:
+		_start_route()
 	if phase == "strike":
-		var broken := _strikes_hp - health >= 50 or since_seen > 0.8
-		# The better the bot, the sooner it is gone again.
-		if broken or phase_time > _strike_time or _under_fire < 0.2 and skill > 0.65 and phase_time > 0.4:
+		var winning := health > _foe_health or _foe_busy
+		var broken := _strikes_hp - health >= (50 if not winning else 85) or since_seen > 0.8
+		var fired: bool = me.carbine.weapon == Tuning.Weapon.SNIPER and _bursts_here > 0 and not _follow_up
+		if broken or fired or (phase_time > _strike_time and not winning):
 			_break_off(me)
 		return
-	if _should_break(foe):
+	if _should_break(foe) and health <= _foe_health:
 		_break_off(me)
 		return
-	if ready and (found or _committed(me, foe)):
-		_opening = phase == "wait" and not found
+	if ready:
 		_strikes_hp = health
-		_strike_time = rng.randf_range(0.8, 1.3) * lerpf(3.0, 1.6, skill)
+		_strike_time = rng.randf_range(0.9, 1.5) * lerpf(2.6, 1.8, skill)
+		_bursts_here = 0
 		enter("strike")
-		goal = me.global_position + Vector3.UP.cross(_flat(_last_known - me.global_position)).normalized() * side * 4.0
 		_scan = -1
-		return
-	_hold_fire = true
 
 
-# Braced on the wall (or crouched where it stands) with the weapon up.
-func _lie(cmd: PlayerCommand, me: Player) -> void:
-	if me.mode != Player.Mode.WALL:
-		if me.mode == Player.Mode.TRANSFER:
-			return
-		# On a roof or the street: a strike may go on, but waiting is for walls.
-		if phase == "wait" or (phase_time > 0.65 and not sees):
-			_start_route()
-		elif phase_time > 0.65 and me.mode == Player.Mode.GROUND:
-			_move = _walk(me, goal)
+# Unseen towards their back: over the ground, along the wall, or on the claw.
+func _sneak(cmd: PlayerCommand, me: Player) -> void:
+	var to := _flank_place(me) - me.global_position
+	if me.mode == Player.Mode.WALL:
+		var way := to.slide(me.wall_n)
+		if way.length() > 1.5 and _surface_goes(me, way.normalized(), 1.2):
+			_along = way.normalized()
+		else:
+			cmd.jump_pressed = true
+	elif me.mode == Player.Mode.GROUND:
+		_move = _street_walk(me, me.global_position + to) if me.global_position.y < 1.5 else _flat(to)
+	else:
+		_move = _flat(to)
+
+
+# Fighting on the move: along the wall, the deck, the roof or the street, never the same way for long.
+func _strafe(cmd: PlayerCommand, me: Player) -> void:
+	if me.mode == Player.Mode.TRANSFER:
 		return
-	# A hanging body shifts along the wall before long, the other way if that one is closed.
-	if me.global_position.distance_to(_anchor) > 0.7:
-		_anchor = me.global_position
-		_still_since = _time
-	elif _time - _still_since > 0.8:
-		var across := _across(me) * side
-		var turn := int((_time - _still_since) / 0.35) % 3
-		# A narrow face may close both sides: then down, or back from the enemy under a deck.
-		var last := Vector3.DOWN if absf(me.wall_n.y) < 0.9 else _flat(me.global_position - _last_known)
-		_along = across if turn == 0 else (-across if turn == 1 else last)
-	# Nothing comes: lie in wait somewhere else.
-	if phase == "wait" and phase_time > _wait_for and not sees:
-		_break_off(me)
 	cmd.move = Vector2.ZERO
+	if _time >= _weave_at:
+		_weave_at = _time + rng.randf_range(0.35, 0.85)
+		_lean = rng.randf_range(-0.7, 0.7)
+		side = -side
+	if me.mode == Player.Mode.WALL:
+		var across := _across(me)
+		var up := Vector3.UP if absf(me.wall_n.y) < 0.9 else _flat(_last_known - me.global_position).normalized()
+		for way: Vector3 in [across * side + up * _lean, across * side, -across * side, up, -up]:
+			if _surface_goes(me, way.normalized(), 1.4):
+				if way.dot(across * side) < -0.5:
+					side = -side
+				_along = way.normalized()
+				return
+		_along = -up
+		return
+	if me.mode != Player.Mode.GROUND:
+		_move = _flat(_last_known - me.global_position)
+		return
+	if me.global_position.y > 1.6:
+		_move = _dodge(cmd, me)
+		return
+	var ahead := _flat(_last_known - me.global_position)
+	var pull := clampf((ahead.length() - 12.0) / 10.0, -0.6, 0.6) + _lean * 0.4
+	var level := Vector3.UP.cross(ahead.normalized())
+	var knee := me.global_position + Vector3.UP * 0.6
+	for turn: float in [side, -side]:
+		var way := (level * turn + ahead.normalized() * pull).normalized()
+		if _clear(me, knee, knee + way * 2.0):
+			side = turn
+			_move = way
+			return
+	_move = _walk(me, _last_known)
+
+
+# Whether the held surface goes on that way, with nothing standing on it.
+func _surface_goes(me: Player, way: Vector3, reach: float) -> bool:
+	var from := me.global_position + Vector3.UP * 0.9
+	var to := from + way * reach
+	# A deck is held at arm's length over the head.
+	var arm := Tuning.WALL_TRACK_REACH + (1.6 if me.wall_n.y < -0.9 else 0.3)
+	return _clear(me, from, to) and not _clear(me, to, to - me.wall_n * arm)
+
+
+# Seconds since the oldest place it still has not got a metre away from. Back and forth within two metres counts
+# as standing, which one anchor would not notice.
+func _idle_time(feet: Vector3) -> float:
+	if _trail_tick % 3 == 0:
+		_trail[_trail_next] = feet
+		_trail_at[_trail_next] = _time
+		_trail_next = (_trail_next + 1) % TRAIL
+	_trail_tick += 1
+	var oldest := _time
+	for i in TRAIL:
+		if _trail_at[i] < oldest:
+			if feet.distance_squared_to(_trail[i]) > 1.21:
+				_trail_at[i] = INF # got away from there
+			else:
+				oldest = _trail_at[i]
+				_rooted = _trail[i]
+	return _time - oldest
+
+
+func _forget_trail() -> void:
+	_trail_at.fill(INF)
+	_shift_until = 0.0
+
+
+# The owner's rule: a living bot is always on its way somewhere. Whatever the plan asked for, a body that is not
+# getting away from where it was is sent off the best way there is, and kept to it until it has.
+func _keep_moving(cmd: PlayerCommand, me: Player) -> void:
+	var feet := me.global_position
+	var idle := _idle_time(feet)
+	if me.mode == Player.Mode.TRANSFER or me.arm_phase != Player.ArmPhase.NONE \
+			or me.claw_phase(0) == &"latched" or me.claw_phase(1) == &"latched":
+		_shift_until = 0.0
+		return
+	var on_wall := me.mode == Player.Mode.WALL
+	if _time < _shift_until:
+		if idle < 0.12 and feet.distance_squared_to(_shift_from) > 4.4 or _time > _shift_since + 0.6 and idle < 0.2:
+			_shift_until = 0.0 # it has got away: back to the plan
+			return
+		var gained := feet.distance_to(_shift_from)
+		var due := _time - _shift_since
+		if on_wall == _shift_wall and (due < 0.12 or gained > (due - 0.1) * 2.0 and me.velocity.length_squared() > 1.0):
+			_shift(cmd, me)
+			return
+	elif idle < (STILL_LIMIT if cmd.move != Vector2.ZERO else STILL_LIMIT * 0.5):
+		return
+	var failed := _shift_way if _time < _shift_until else Vector3.ZERO # came to nothing: not tried twice
+	_shift_until = _time + 0.9
+	_shift_since = _time
+	_shift_from = feet
+	_shift_wall = on_wall
+	_shift_along = Vector3.ZERO
+	_shift_way = Vector3.ZERO
+	_shift_up = false
+	var away := feet - _rooted
+	var turn := rng.randf() * TAU
+	if on_wall:
+		var across := _across(me) * (1.0 if away.dot(_across(me)) >= 0.0 else -1.0)
+		var up := Vector3.UP if absf(me.wall_n.y) < 0.9 else me.wall_n.cross(across).normalized()
+		for way: Vector3 in [across, -across, up, -up]:
+			if way.dot(failed) < 0.5 and _surface_goes(me, way, 2.2):
+				_shift_along = way
+				break
+		_shift_way = _shift_along
+		if _shift_along == Vector3.ZERO or idle > STILL_LIMIT * 1.4:
+			# Boxed in: off the wall.
+			cmd.jump_pressed = true
+			_look = Vector3.ZERO
+			_shift_along = Vector3.ZERO
+			_shift_way = _flat(me.wall_n)
+			if _shift_way.length_squared() < 0.1: # from under a deck, not straight down
+				_shift_way = _flat(_last_known - feet).normalized()
+			_shift_wall = false
+			# The claws let go for a jump with no direction held; with one it is a dash, and may be refused.
+			cmd.move = Vector2.ZERO
+			return
+	elif me.mode == Player.Mode.FLY:
+		# With what way it still has, which the engine need not brake, and up besides.
+		var drift := _flat(me.velocity)
+		var ahead := drift.normalized() if drift.length_squared() > 1.0 else Vector3.FORWARD.rotated(Vector3.UP, turn)
+		for i: int in [0, 1, -1, 2, -2, 3, -3, 4]:
+			var way := ahead.rotated(Vector3.UP, TAU * i / 8.0)
+			if way.dot(failed) < 0.5 and _flight_clear(me, feet, feet + way * 3.0):
+				_shift_way = way
+				break
+		_shift_up = feet.y < _ceiling - 2.0 and _clear(me, me.get_eye_position(), me.get_eye_position() + Vector3.UP * 2.0)
+	else:
+		var theirs := _last_known + Vector3.UP * Tuning.STAND_EYE
+		var best := -INF
+		for i in 8:
+			var way := Vector3.FORWARD.rotated(Vector3.UP, turn + TAU * i / 8.0)
+			var room := 0.0
+			if feet.y > 1.6 and me.mode == Player.Mode.GROUND:
+				room = _flat(_footing(me, way, 2.5) - feet).length()
+			else:
+				var hit := _ray(me, feet + Vector3.UP * 0.6, feet + Vector3.UP * 0.6 + way * 3.0)
+				room = 2.5 if hit.is_empty() else feet.distance_to(hit["position"]) - 0.6
+			room += way.dot(away) * 1.5
+			if way.dot(failed) > 0.5:
+				room -= 6.0
+			if room < 1.2:
+				room -= 4.0
+			elif not _clear(me, theirs, feet + way * 1.2 + Vector3.UP * 1.1):
+				room += 1.0
+			if room > best:
+				best = room
+				_shift_way = way
+		if best < 0.0 or idle > STILL_LIMIT * 1.7:
+			cmd.jump_pressed = true # no room here: over the edge or over the lip
+			cmd.jump = true
+	_shift(cmd, me)
+
+
+func _shift(cmd: PlayerCommand, me: Player) -> void:
+	_along = _shift_along if me.mode == Player.Mode.WALL else Vector3.ZERO
+	_move = _shift_way
+	if me.mode == Player.Mode.FLY:
+		cmd.ascend = _shift_up
+		cmd.descend = false
+	cmd.grab_pressed = false
+	cmd.move = Vector2.ZERO
+	_steer(cmd, me)
+
+
+# ---- the movement techniques: none on Easy, a few from FEW, all from ALL
+
+func _knows(level: float) -> bool:
+	return not scripted and skill >= level
+
+
+func _note_used(what: String) -> void:
+	used[what] = int(used.get(what, 0)) + 1
+
+
+# Metres of air under the feet, up to 14.
+func _drop_below(me: Player, ahead := Vector3.ZERO) -> float:
+	var from := me.global_position + ahead + Vector3.UP * 0.5
+	var hit := _ray(me, from, from + Vector3.DOWN * 14.5)
+	return 14.0 if hit.is_empty() else from.distance_to(hit["position"]) - 0.5
+
+
+# Dead stick: with speed and height in hand the engine goes off, and the tank fills on the way.
+func _may_coast(me: Player, flat: Vector3) -> bool:
+	if not _knows(FEW) or _time < _coast_after or me.jetpack.fuel < COAST_FUEL or me.jetpack.fuel > 0.85:
+		return false
+	var level := _flat(me.velocity)
+	return level.length() > 9.0 and flat.length() > 9.0 and level.angle_to(flat) < 0.5 \
+		and me.global_position.y > _post.y + 2.6 and me.velocity.y > -3.0 \
+		and _flight_clear(me, me.global_position, me.global_position + level.normalized() * 6.0 + Vector3.DOWN * 1.5)
+
+
+func _coast(what: String) -> void:
+	_coasting = true
+	_coast_after = _time + 1.6
+	_coast_since = _time
+	_note_used(what)
+
+
+# Off the engine in the air: steer, fall in, or light it again, as late as the bot dares.
+func _fall(cmd: PlayerCommand, me: Player) -> void:
+	var feet := me.global_position
+	var fuel := me.jetpack.fuel
+	var falling := -me.velocity.y
+	_move = _flat(_post - feet)
+	var off := _move.length_squared()
+	var leaving := phase == "takeoff" and off > 6.0
+	var start := leaving and falling > -3.0 or falling > 0.0 and feet.y < _post.y + 1.0
+	if _coasting:
+		if phase == "raid":
+			_move = _flight_way if _flight_way != Vector3.ZERO else _flat(me.velocity)
+		# What a late burn needs to stop in, and a little over.
+		var catch := falling * falling / (2.0 * Tuning.LATE_BURN_BRAKE) + 1.4 if _knows(ALL) else 2.6
+		var below := _drop_below(me, _flat(me.velocity) * 0.2)
+		var roof := feet.y - below > 2.0
+		start = falling > 0.0 and (below < catch or phase != "raid" and feet.y < _post.y + catch and off > 6.0)
+		if phase == "raid":
+			start = start or _since_shot < 0.1 and _time - _coast_since > 0.2 or _time - _coast_since > 0.9
+		if start and roof and _knows(ALL) and below < catch and _flat(me.velocity).length() > Tuning.GROUND_SPEED + 1.5 \
+				and phase != "raid" and off > 49.0:
+			start = false # touch and go: the roof below throws it on
+	if fuel >= (Tuning.FLIGHT_START_FUEL + 0.02 if _coasting else 0.3) and off > 1.0 and start:
+		cmd.jump = true
+		cmd.jump_pressed = true
+		_burning = _knows(ALL) and falling > Tuning.FLIGHT_DESCEND_SPEED - 0.5
+		_coasting = false
+		return
+	# Slam skid: down held at the touch turns the fall into speed, where there is roof to spend it on.
+	if _knows(FEW) and falling > Tuning.SLAM_FALL + 1.0 and _move != Vector3.ZERO:
+		var way := _move.normalized()
+		if _flat(me.velocity).dot(way) >= 0.0 and _drop_below(me) < falling * 0.08 + 0.25:
+			var ahead := _drop_below(me, way * 5.0)
+			cmd.descend = ahead < 1.6 and _clear(me, feet + Vector3.UP, feet + Vector3.UP + way * 5.0)
+
+
+# Sliding on after a fast landing: the tank fills quickly, and a jump before the feet grip keeps the speed.
+func _touch_and_go(cmd: PlayerCommand, me: Player) -> bool:
+	if not _knows(ALL) or not me.jetpack.skidding:
+		return false
+	var on := _flat(_post - me.global_position)
+	var drift := _flat(me.velocity)
+	if on.length() < 7.0 or drift.dot(on) <= 0.0:
+		return false
+	_move = on
+	if drift.length() < Tuning.GROUND_SPEED + 2.0 or me.jetpack.fuel > 0.9 \
+			or _drop_below(me, drift * 0.12) > 1.0:
+		if phase != "takeoff":
+			enter("takeoff")
+		cmd.jump = true
+		cmd.jump_pressed = true
+	return true
+
+
+# Dead-stick shot: with the sniper the engine goes off for the shot, whose kick carries it away from them.
+func _shot_off_the_stick(me: Player) -> bool:
+	return _knows(ALL) and me.carbine.weapon == Tuning.Weapon.SNIPER and _time >= _coast_after and sees \
+		and _seen_for >= reaction() and _pause <= 0.1 and me.jetpack.fuel > 0.3 and me.carbine.weapon_ammo(primary) > 0 \
+		and _drop_below(me) > 4.5
+
+
+# What the climber adds to the keys it already holds: timed jumps, vaults and dashes under a deck.
+func _climber_techniques(cmd: PlayerCommand, me: Player) -> void:
+	var arms := me.wall_climber
+	if not arms._mantle_path.is_empty():
+		# Lip vault: a jump in the haul over the edge, where there is roof to land on.
+		if not _hauled:
+			_hauled = true
+			if rng.randf() < skill and phase != "strike":
+				cmd.move = Vector2(0.0, -1.0)
+				cmd.jump_pressed = true
+				_note_used("lip vault")
+		return
+	_hauled = false
+	if cmd.jump_pressed or cmd.grab_pressed or cmd.move == Vector2.ZERO and _time >= _corner_until:
+		return
+	if me.mode == Player.Mode.GROUND:
+		# Plant jump: just after a claw bites, while travelling.
+		if arms._plant_age < _plant_was:
+			_plant_go = rng.randf() < skill * 0.75
+		_plant_was = arms._plant_age
+		if not _plant_go or sees or not arms._full_pull or arms._heave < 1.0 or arms._plant_age > 0.1:
+			return
+		_plant_go = false
+		var way := _flat(me.velocity).normalized()
+		var feet := me.global_position
+		if way == Vector3.ZERO or me.get_horizontal_move(cmd.move).dot(way) < 0.8 \
+				or not _clear(me, feet + Vector3.UP * 1.2, feet + Vector3.UP * 1.2 + way * 8.0) \
+				or feet.y > 1.6 and _drop_below(me, way * 9.0) > 1.5:
+			return
+		cmd.jump_pressed = true
+		_note_used("plant jump")
+	elif me.mode == Player.Mode.WALL and me.wall_n.y < -0.9 and _knows(ALL) and _time >= _corner_after \
+			and is_equal_approx(me.transfer_ready, 1.0) and me.arm_phase == Player.ArmPhase.NONE:
+		# Hot corner: a dash along the underside to a lip near by whips round it and up.
+		_corner_after = _time + 0.3
+		var turn := rng.randi_range(0, 3)
+		for i in 4:
+			var way := Vector3.FORWARD.rotated(Vector3.UP, PI * 0.5 * (turn + i))
+			if not _surface_goes(me, way, 1.2) or _surface_goes(me, way, 5.0) or not _clear(me, me.global_position, me.global_position + way * 6.0):
+				continue
+			_corner_after = _time + 2.0
+			_corner_until = _time + 0.6
+			_corner_way = way
+			_note_used("hot corner")
+			break
+	if _time < _corner_until:
+		if me.mode != Player.Mode.WALL or me.wall_n.y > -0.5:
+			_corner_until = 0.0
+			return
+		_along = _corner_way
+		cmd.move = Vector2.ZERO
+		_steer(cmd, me)
+		cmd.jump_pressed = is_equal_approx(me.transfer_ready, 1.0) and cmd.move != Vector2.ZERO
+
+
+# On the long claw: wound up before it goes when nobody is looking, and swung on the cable when somebody shoots.
+func _ride(cmd: PlayerCommand, me: Player) -> void:
+	var arms := me.wall_climber
+	var arm := 0 if me.claw_out(0) else 1
+	var doing := arms.claw_phase(arm)
+	if doing == &"latched":
+		if not _braced:
+			_braced = true
+			var far := me.get_eye_position().distance_to(me.claw_tip(arm)) > 16.0
+			_brace = rng.randf_range(0.2, 0.4) if far and not sees and _under_fire > 2.0 and rng.randf() < skill else 0.0
+			if _brace > 0.0:
+				_note_used("loaded winch")
+			_brace += _time
+		if _time < _brace:
+			_move = Vector3.ZERO
+			_along = Vector3.ZERO
+			cmd.move = Vector2(0.0, 1.0)
+		return
+	if doing != &"reeling":
+		return
+	if _pull_since < 0.0:
+		_pull_since = _time
+		_swing_go = rng.randf() < 0.35
+	if _swing_until > 0.0:
+		if _time < _swing_until:
+			cmd.move = Vector2(0.0, 1.0)
+		elif _time < _swing_until + 0.1:
+			# Out of the swing with a tap of the claw key: thrown on.
+			cmd.grab = true
+			cmd.grab_pressed = true
+			_swing_until = 0.01
+	elif _swing_until == 0.0 and _time - _pull_since > 0.12 and (_swing_go or sees or _under_fire < 1.0) \
+			and me.claw_tip(arm).y - me.global_position.y > Tuning.SWING_ABOVE + 1.6 and _drop_below(me) > 2.0:
+		_swing_until = _time + rng.randf_range(0.6, 0.95)
+		cmd.move = Vector2(0.0, 1.0)
+		_note_used("ratchet swing")
+
+
+# Claw guard: shot at from the front, it throws the long claw at them, and the arm takes what comes down the line.
+func _throw_guard(me: Player) -> bool:
+	if not _knows(ALL) or _under_fire > 0.15 or _time < _guard_after or not sees or _flanking \
+			or me.wall_climber.long_ready() < 1.0 or me.arm_phase != Player.ArmPhase.NONE \
+			or me.mode == Player.Mode.TRANSFER or me.carbine.weapon == Tuning.Weapon.KNIFE:
+		return false
+	var gap := me.global_position.distance_to(_last_known)
+	if gap < 9.0 or gap > REEL_FAR:
+		return false
+	_guard_after = _time + rng.randf_range(4.0, 7.0)
+	if rng.randf() > skill:
+		return false
+	enter("reel")
+	goal = _last_known + Vector3.UP * 1.1
+	_note_used("claw guard")
+	return true
 
 
 # ---- the jetpack's caution
@@ -1843,7 +2512,7 @@ func _lane_point() -> Vector3:
 func _start_route() -> void:
 	enter("route")
 	goal = Vector3.ZERO
-	_patrol = _last_known if _known_age < STALE else _lane_point()
+	_patrol = _last_known
 	_street_until = 0.0
 
 
@@ -1891,38 +2560,6 @@ func _walk(me: Player, to: Vector3) -> Vector3:
 		if _clear(me, knee, knee + tried * 1.5):
 			return tried
 	return -way
-
-
-# Standing still too long: give up on whatever this was.
-func _unstick(cmd: PlayerCommand, me: Player, delta: float) -> void:
-	_anchor_time += delta
-	if me.global_position.distance_squared_to(_anchor) > 0.36:
-		_anchor = me.global_position
-		_anchor_time = 0.0
-	elif _anchor_time > 1.2:
-		_break_loose(cmd, me)
-
-
-func _break_loose(cmd: PlayerCommand, me: Player) -> void:
-	_anchor_time = 0.0
-	_start_route()
-	_escape_until = _time + 0.55
-	_escape_way = me.wall_n if me.mode == Player.Mode.WALL else _open_footing(me)
-	if me.mode == Player.Mode.GROUND:
-		cmd.jump_pressed = true
-	elif me.mode == Player.Mode.WALL:
-		cmd.jump_pressed = true
-		cmd.move = Vector2.ZERO
-
-
-func _open_footing(me: Player) -> Vector3:
-	var feet := me.global_position
-	var away := -_flat(me.get_aim_direction()).normalized()
-	for turn: float in [0.0, 0.8, -0.8, 1.6, -1.6, PI]:
-		var way := away.rotated(Vector3.UP, turn)
-		if _flight_clear(me, feet, feet + way * 3.0):
-			return way
-	return away
 
 
 func get_physics_step() -> float:

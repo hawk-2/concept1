@@ -12,6 +12,7 @@ const PlayerCommand = preload("res://player/player_command.gd")
 const Tuning = preload("res://core/tuning.gd")
 const DuelServer = preload("res://server/duel_server.gd")
 const Maps = preload("res://arena/maps/maps.gd")
+const StillWatch = preload("res://film/still_watch.gd")
 const PLAYER := preload("res://player/player.tscn")
 const ARENA := preload("res://arena/arena.tscn")
 const PEERS: Array[int] = [1, 2]
@@ -21,6 +22,7 @@ const OPENING_SECONDS := 10
 const OPENING_ROUNDS := 20
 const ROUTE_RADIUS := 7.0
 const STILL_SPEED := 0.6
+const OPENING_LOOK := 5.0
 const SHIFT_TIME := 2.0 # how far a bot has got this long after a hit
 const DOING: Array[String] = ["flying", "falling", "roof still", "roof moving", "street still", "street moving", "wall or pull"]
 
@@ -33,7 +35,7 @@ var sniper := ""
 
 var _server: DuelServer
 var _sims: Array[Player] = []
-var _bots: Array[FightBot] = []
+var _bots: Array = [] # FightBot, or a rival script
 var _commands: Array[DuelCommands] = [DuelCommands.new(), DuelCommands.new()]
 var _wins: Array[int] = [0, 0]
 var _draws := 0
@@ -61,7 +63,16 @@ var _street: Array[float] = [0.0, 0.0]
 var _exposed: Array[float] = [0.0, 0.0]
 var _trace: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 var _swap := false
+var _weapons := "rifle" # "pick": the bots choose a primary each round
+var _moving_shots: Array[Vector2i] = [Vector2i.ZERO, Vector2i.ZERO] # by rig: on the move, still
+var _damage: Array[int] = [0, 0] # dealt, by rig
+var _with := {} # "jetpack sniper" -> [rounds, wins]
+var _rival := ["", ""] # by rig: another bot script to play it, for old against new
+var _watch: Array[StillWatch] = [StillWatch.new(), StillWatch.new()] # by rig
+var _toward: Array[float] = [0.0, 0.0] # metres nearer the other's spawn after OPENING_LOOK seconds, summed
+var _openings := 0
 var _reels := false
+var _tech: Array[Dictionary] = [{}, {}] # by rig: movement technique -> times, from the player's own signals
 var _phases: Array[Dictionary] = [{}, {}] # by rig: phase -> seconds, seconds with the other in sight, shots, hits, hits taken, deaths
 var _rigs: Array[int] = [0, 1] # by slot
 var _doing: Array[PackedFloat32Array] = [] # seconds, by rig
@@ -83,6 +94,7 @@ var _starts := 0
 var _dry := 0
 var _street_drops := 0 # falls that ended on the street with no fuel to start again
 var _low_fall := false
+var _level_speed := 0.0 # metres flown over the ground
 var _above := 0.0 # height over the climber when firing, summed
 var _was_flying := false
 var _query := PhysicsRayQueryParameters3D.new()
@@ -104,6 +116,10 @@ func _ready() -> void:
 			seed_number = value.to_int()
 		elif arg.begins_with("--duel-sniper="):
 			sniper = value
+		elif arg.begins_with("--duel-rival="):
+			_rival[NAMES.find(value.get_slice(",", 0))] = value.get_slice(",", 1)
+		elif arg.begins_with("--duel-weapons="):
+			_weapons = value
 		elif arg == "--duel-reels":
 			_reels = true
 		elif arg == "--duel-swap":
@@ -126,7 +142,10 @@ func _ready() -> void:
 	arena.set("layout", layout)
 	add_child(arena)
 	for slot in 2:
-		_bots.append(FightBot.new(41 + slot + 100 * seed_number, skills[slot]))
+		var kind: GDScript = FightBot if _rival[slot] == "" else load(_rival[slot])
+		_bots.append(kind.new(41 + slot + 100 * seed_number, skills[slot]))
+		if "pick_weapons" in _bots[slot]:
+			_bots[slot].pick_weapons = _weapons == "pick"
 		_bots[slot].reel_often = _reels
 		if sniper == NAMES[slot].substr(0, sniper.length()) and sniper != "":
 			_bots[slot].primary = Tuning.Weapon.SNIPER
@@ -137,6 +156,7 @@ func _ready() -> void:
 		_sims.append(player)
 		player.carbine.shot.connect(_on_fire.bind(slot))
 		player.reload_started.connect(_on_reload.bind(slot))
+		_count_techniques(player)
 	var world := SubViewport.new()
 	world.own_world_3d = true
 	world.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -149,6 +169,21 @@ func _ready() -> void:
 		_commands[slot].server = _server
 		_commands[slot].peer = PEERS[slot]
 		_server.admit(PEERS[slot])
+
+
+func _count_techniques(player: Player) -> void:
+	var jet := player.jetpack
+	var arms := player.wall_climber
+	for entry: Array in [[0, jet.steam_kicked, "steam turn"], [0, jet.late_burned, "late burn"], [0, jet.skidded, "skid"],
+			[0, jet.hopped, "touch and go"], [0, jet.slammed, "slam skid"], [1, arms.plant_jumped, "plant jump"],
+			[1, arms.winch_released, "loaded winch"], [1, arms.cable_caught, "ratchet swing"]]:
+		(entry[1] as Signal).connect(func(_much: float) -> void: _tally(entry[0], entry[2]))
+	arms.vaulted.connect(_tally.bind(1, "lip vault"))
+	arms.corner_whipped.connect(_tally.bind(1, "hot corner"))
+
+
+func _tally(rig: int, what: String) -> void:
+	_tech[rig][what] = int(_tech[rig].get(what, 0)) + 1
 
 
 func _on_message(peer: int, event: String, args: Array) -> void:
@@ -174,6 +209,7 @@ func _on_message(peer: int, event: String, args: Array) -> void:
 			_bots[who].reset(args[2])
 			_hp[who] = 150
 			_hit_at[args[2]] = Vector3.INF
+			_watch[args[2]].clear()
 			_fuel = 1.0
 			_was_flying = false
 			_low_fall = false
@@ -181,6 +217,7 @@ func _on_message(peer: int, event: String, args: Array) -> void:
 			if args[0] in [0, 1]:
 				_bots[args[0]].on_health(args[1])
 				if args[1] < _hp[args[0]]:
+					_damage[1 - _rigs[args[0]]] += _hp[args[0]] - int(args[1])
 					_note_hit(args[0])
 				_hp[args[0]] = args[1]
 		"shot":
@@ -254,7 +291,7 @@ func _act(sim: Player) -> int:
 
 func _phase_add(slot: int, column: int, amount: float) -> void:
 	var table := _phases[_rigs[slot]]
-	var key := _bots[slot].phase
+	var key: String = _bots[slot].phase
 	if not table.has(key):
 		table[key] = PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 	table[key][column] += amount
@@ -270,6 +307,10 @@ func _note_shot(slot: int, struck: bool) -> void:
 	_shots[rig] += 1
 	_hits[rig] += int(struck)
 	_shots_doing[rig][act] += 1
+	if _sims[slot].velocity.length() > STILL_SPEED:
+		_moving_shots[rig].x += 1
+	else:
+		_moving_shots[rig].y += 1
 	_hits_doing[rig][act] += int(struck)
 	if rig == 0:
 		_above += _sims[slot].global_position.y - _sims[1 - slot].global_position.y
@@ -291,6 +332,11 @@ func _open_to(slot: int) -> bool:
 
 func _measure_rig(slot: int, rig: int, delta: float) -> void:
 	var sim := _sims[slot]
+	_watch[rig].watch(sim, _bots[slot].phase, delta)
+	if _time >= OPENING_LOOK and _time - delta < OPENING_LOOK:
+		var spawns: Array[Vector3] = Maps.layout(map).SPAWNS
+		_toward[rig] += spawns[slot].distance_to(spawns[1 - slot]) - sim.global_position.distance_to(spawns[1 - slot])
+		_openings += 1 - rig
 	var act := _act(sim)
 	_alive[rig] += delta
 	_doing[rig][act] += delta
@@ -311,6 +357,8 @@ func _measure_rig(slot: int, rig: int, delta: float) -> void:
 	var flying := sim.jetpack.flying
 	_fuel_used += maxf(0.0, _fuel - fuel)
 	_fuel = fuel
+	if flying:
+		_level_speed += Vector2(sim.velocity.x, sim.velocity.z).length() * delta
 	_starts += int(flying and not _was_flying)
 	if sim.is_on_floor():
 		_landed += delta
@@ -373,6 +421,10 @@ func _record_routes() -> void:
 
 func _end_round() -> void:
 	_record_routes()
+	for slot in 2:
+		var key: String = "%s %s" % [NAMES[_rigs[slot]], Tuning.WEAPONS[_bots[slot].primary].name]
+		var row: Array = _with.get(key, [0, 0])
+		_with[key] = [row[0] + 1, row[1] + int(_winner == _rigs[slot])]
 	if _winner >= 0:
 		_wins[_winner] += 1
 	else:
@@ -395,6 +447,20 @@ func _end_round() -> void:
 		_bots[0].long_reaches + _bots[1].long_reaches, _claw_hits, _bots[0].claw_bursts + _bots[1].claw_bursts, _claw_breaks, _still_worst[0], _still_worst[1]])
 	print("  claw in view while pulling %.1f s, worth shooting %.1f s" % [
 		_bots[0].claw_view + _bots[1].claw_view, _bots[0].claw_worth + _bots[1].claw_worth])
+	print("  rounds with [played, won] %s, open sight %.2f" % [_with, _bots[0]._streets.open_sight])
+	for rig in 2:
+		print("  %s within a metre for a second: %d times, longest stand still %.2f s %s" % [NAMES[rig], _watch[rig].breaches, _watch[rig].longest, _watch[rig].where])
+	print("  %.0f s in, nearer their spawn by jetpack %.0f m climber %.0f m" % [OPENING_LOOK, _toward[0] / maxi(_openings, 1), _toward[1] / maxi(_openings, 1)])
+	for slot in 2:
+		if "found" in _bots[slot]:
+			print("  %s found the other by %s, flanks tried %d landed %d" % [NAMES[slot], _bots[slot].found, _bots[slot].flanks.x, _bots[slot].flanks.y])
+	print("  damage a minute jetpack %.0f climber %.0f, shots moving/still jetpack %d/%d climber %d/%d" % [
+		_damage[0] * 60.0 / _length, _damage[1] * 60.0 / _length, _moving_shots[0].x, _moving_shots[0].y, _moving_shots[1].x, _moving_shots[1].y])
+	for rig in 2:
+		print("  %s techniques %s" % [NAMES[rig], _tech[rig]])
+		for slot in 2:
+			if _rigs[slot] == rig and "used" in _bots[slot]:
+				print("  %s techniques on purpose %s" % [NAMES[rig], _bots[slot].used])
 	print("  bot cost %.1f us a tick, first %d us, worst after it %d us" % [float(_cost) / maxi(_calls, 1), _first, _worst])
 	for slot in 2:
 		var counts := _route_counts[slot]
@@ -421,6 +487,8 @@ func _end_round() -> void:
 		print("    still in the open %.1f%%, after a hit moved %.1f m in %.0f s, over 6 m in %d of %d" % [
 			100.0 * _open_still[rig] / alive, _moved[rig] / maxi(_hits_taken[rig], 1), SHIFT_TIME, _shifted[rig], _hits_taken[rig]])
 	var minutes := maxf(_alive[0], 0.001) / 60.0
-	print("  jetpack tanks %.1f a minute, starts %.1f a minute, dry %d, low drops to the street %d, landed in the open %.1f%%, fires %.1f m above" % [
-		_fuel_used / minutes, _starts / minutes, _dry, _street_drops, 100.0 * _open_landed / maxf(_landed, 0.001), _above / maxi(_shots[0], 1)])
-	get_tree().quit()
+	print("  jetpack tanks %.1f a minute, starts %.1f a minute, dry %d, low drops to the street %d, landed in the open %.1f%%, fires %.1f m above, flies %.1f m/s level" % [
+		_fuel_used / minutes, _starts / minutes, _dry, _street_drops, 100.0 * _open_landed / maxf(_landed, 0.001), _above / maxi(_shots[0], 1), _level_speed / maxf(_doing[0][0], 0.001)])
+	var breaches := _watch[0].breaches + _watch[1].breaches
+	print("bots never stop: %s" % ("PASS" if breaches == 0 else "FAIL (%d)" % breaches))
+	get_tree().quit(1 if breaches > 0 else 0)

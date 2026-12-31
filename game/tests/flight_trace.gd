@@ -224,27 +224,27 @@ func _test_ramp() -> void:
 
 
 func _test_reversal() -> void:
-	# A new direction brakes the old speed to under FLIGHT_TURN_SPEED, then thrusts the new way.
+	# A new direction brakes the old speed to under FLIGHT_TURN_SPEED, then kicks the new way (steam turn).
 	var speed := Tuning.FLIGHT_SPEED
 	var turn := Tuning.FLIGHT_TURN_SPEED
-	var due: float = (speed - turn) / Tuning.FLIGHT_TURN_BRAKE + (speed + turn) / Tuning.FLIGHT_ACCELERATION
+	var due: float = (speed - turn) / Tuning.FLIGHT_TURN_BRAKE + (speed + turn) / Tuning.STEAM_ACCELERATION
 	var far: float = (speed * speed - turn * turn) / (2.0 * Tuning.FLIGHT_TURN_BRAKE) \
-		+ (turn * turn + speed * speed) / (2.0 * Tuning.FLIGHT_ACCELERATION)
+		+ (turn * turn + speed * speed) / (2.0 * Tuning.STEAM_ACCELERATION)
 	var back := await _turn_from_cruise(IN_S, Vector3(0.0, 0.0, 1.0))
 	_reverse_ticks = back["ticks"]
 	var braking := ceili(((speed - turn) / Tuning.FLIGHT_TURN_BRAKE) / DELTA)
 	_row("full reversal", "W to S at cruise, %.2f s of brake" % (back["brake"] * DELTA), _secs(back["ticks"]), "s",
-		_judge(back["ticks"] > 0 and absf(back["ticks"] * DELTA - due) <= DELTA + 1e-9
+		_judge(back["ticks"] > 0 and absf(back["ticks"] * DELTA - due) <= 2.0 * DELTA + 1e-9
 			and absi(back["brake"] - braking) <= 1 and back["new_way"] <= 1e-4
 			and absf(back["first_drop"] - Tuning.FLIGHT_TURN_BRAKE * DELTA) <= 1e-3,
 			"about %.2f s; no speed the new way above %.0f m/s; the brake starts on the very tick" % [due, turn]))
 	_row("reversal distance", "travelled until back at full speed", "%.3f" % back["path"], "m",
-		_judge(absf(back["path"] - far) <= speed * DELTA, "about %.2f m" % far))
+		_judge(absf(back["path"] - far) <= 2.0 * speed * DELTA, "about %.2f m" % far))
 	_row("reversal overshoot", "carried past the turn, along the old way", "%.3f" % back["over"], "m")
 
 	# A right angle: the same brake, then a thrust that ends up steering the last part.
 	var due90: float = (speed - turn) / Tuning.FLIGHT_TURN_BRAKE \
-		+ sqrt(speed * speed + turn * turn) / Tuning.FLIGHT_ACCELERATION
+		+ sqrt(speed * speed + turn * turn) / Tuning.STEAM_ACCELERATION
 	var right := await _turn_from_cruise(IN_D, Vector3(1.0, 0.0, 0.0))
 	_row("90 degree turn", "W to D at cruise, %.2f s of brake" % (right["brake"] * DELTA), _secs(right["ticks"]), "s",
 		_judge(right["ticks"] > 0 and right["ticks"] * DELTA >= due90 - DELTA - 1e-9

@@ -1,5 +1,11 @@
 extends Node
 
+signal vaulted() # thrown on over a roof edge
+signal corner_whipped() # a dash carried round the lip of a deck
+signal cable_caught(speed: float) # the locked cable goes taut and whips the body round
+signal winch_released(load: float) # a braced reel goes, 0 to 1
+signal plant_jumped(speed: float) # a jump or a drop timed on the bite of a claw
+
 const Tuning = preload("res://core/tuning.gd")
 const PlayerCommand = preload("res://player/player_command.gd")
 const ClawHits = preload("res://combat/claw_hits.gd")
@@ -143,6 +149,7 @@ var _carry_input: Vector2
 var _carry_aim: Vector3
 var _swing: Array[Vector3] = [] # feet positions round a lip, the first where it started
 var _swing_time: float
+var _swing_span := SWING_TIME # how long this one takes
 var _swing_length: float
 var _swing_normal: Vector3 # of the face the swing ends on
 var _swing_rid: RID
@@ -151,6 +158,7 @@ var _under_way: Vector3 # where a dash along an underside is going, zero when no
 var _under_keys: Vector2
 var _mantle_from: Vector3
 var _mantle_back: bool
+var _vault: bool # Space during the haul: thrown on over the lip as soon as the feet are above it
 var _ledge: WallHit # wall to hold at the end of a drop off a roof
 var _drop_input: Vector2 # keys held during that drop
 var _was_grounded: bool
@@ -165,8 +173,11 @@ var floor_climbing: bool
 var _heave: float
 var _heave_keys: Vector2
 var _pace: float
+var _full_pull: bool # the latest pull was at full strength
 var _under_load: bool # moved by the arms on this tick
-var _drift: Vector3 # level speed kept in the air, zero when the keys rule alone
+var _plant_age := INF # since a climbing claw last bit
+var _deck_run: Vector3 # the latest way climbed along an underside, and how long ago
+var _deck_run_age: float
 # The one claw away from the body, in a short transfer or a long reach.
 var _claw_phase: int
 var _claw_sides: int # bit 0 left, bit 1 right
@@ -183,6 +194,13 @@ var _claw_seen_point: Vector3 # remote copy: the newest place, blended towards
 var _reel: WallHit
 var _reel_crouched: bool # the height the place at its end was worked out for
 var _reel_time: float
+var _winch: float # seconds braced against the latched cable
+var _back_down: bool # S on the last tick
+var _drum_locked: bool
+var _cable: float # its length while locked
+var _taut: bool
+var _swung: float # seconds on the locked cable
+var _reel_top: float # its speed limit now
 var _reel_by: Vector3 # a spot to pass first, on the way round something
 var _reel_rounds: int # ways round taken so far
 var _blocker: WallHit # the climbable face the reel last ran into
@@ -229,6 +247,7 @@ func reset() -> void:
 	settle_speed = 0.0
 	_pull_clock = Tuning.CLIMB_PULL_PERIOD
 	_mantle_path.clear()
+	_vault = false
 	_clear_glide()
 	_rounding_corner = false
 	_peek_side = 0.0
@@ -241,7 +260,9 @@ func reset() -> void:
 	_looking_down = false
 	_was_grounded = false
 	floor_climbing = false
-	_drift = Vector3.ZERO
+	_deck_run_age = INF
+	_plant_age = INF
+	_winch = 0.0
 	_claw_phase = ClawPhase.IDLE
 	_claw_sides = 0
 	_claw_long = false
@@ -265,6 +286,8 @@ func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 		_pace = 0.0
 	_under_load = false
 	_reach_lock = maxf(0.0, _reach_lock - delta)
+	_deck_run_age += delta
+	_plant_age += delta
 	_recharge = maxf(0.0, _recharge - delta)
 	_auto_lock = maxf(0.0, _auto_lock - delta)
 	_departure_guard = maxf(0.0, _departure_guard - delta)
@@ -372,10 +395,18 @@ func _step_wall(player, cmd: PlayerCommand, delta: float) -> bool:
 				return _step_under_dash(player, delta)
 			jump = false # still recharging: the claws stay in
 		else:
+			# Straight down, or on the way it was still climbing when the keys were let go.
 			# The tick ends here: the floor last stood on must not turn this press into a jump.
 			_leave_wall(player)
-			player.velocity = Vector3.ZERO
+			if _deck_run_age <= Tuning.DROP_THROW_TIME:
+				_throw(player, _deck_run * _push_off(player))
+			else:
+				player.velocity = Vector3.ZERO
 			return true
+	if jump and not _mantle_path.is_empty() and not _mantle_back and _ledge == null \
+			and (cmd.move.y < 0.0 or cmd.move.is_zero_approx()):
+		_vault = true
+		jump = false
 	if jump and side != 0.0:
 		# While recharging, or with no room to go anywhere, the dash is refused and the claws stay in.
 		if is_zero_approx(_recharge) and _dash_room(player, side):
@@ -679,6 +710,10 @@ func _climb_under(player, input: Vector2, carried: Vector3, delta: float) -> boo
 	player.wall_n = held.normal
 	_wall_rid = held.rid
 	player.velocity = (player.global_position - start) / delta
+	var run := _horizontal(player.velocity)
+	if not motion.is_zero_approx() and (player.velocity as Vector3).length() > Tuning.CLIMBER_FOOT_SPEED * 0.5:
+		_deck_run = run
+		_deck_run_age = 0.0
 	# Down the wall it has come to.
 	if ahead and move.normalized().dot(-_horizontal(ahead.normal)) > LEAD_ONTO \
 			and _reach_wall(player, player.global_transform, ahead.normal):
@@ -726,11 +761,14 @@ func _step_under_dash(player, delta: float) -> bool:
 		_take(player, here)
 		player.wall_n = here.normal
 		if _swing_out(player, way, here.point.y):
+			_swing_span = Tuning.HOT_CORNER_TIME
+			corner_whipped.emit()
 			_move_swing(player, delta)
 			return true
 		_leave_wall(player)
 		player.move_and_collide(motion)
 		player.velocity = (player.global_position - start) / delta
+		_throw(player, player.velocity)
 		return true
 	var collision: KinematicCollision3D = player.move_and_collide(motion)
 	var held := _above(player, player.global_position)
@@ -760,6 +798,7 @@ func _end_under_dash(player) -> void:
 	var held := _above(player, player.global_position)
 	if held == null:
 		_leave_wall(player)
+		_throw(player, player.velocity)
 		return
 	_attach(player, held)
 	_show_wall_context(player)
@@ -823,6 +862,7 @@ func _begin_swing(player, centers: Array, normal: Vector3, rid: RID) -> bool:
 		return false
 	_swing = path
 	_swing_time = 0.0
+	_swing_span = SWING_TIME
 	_swing_length = length
 	_swing_normal = normal
 	_swing_rid = rid
@@ -836,8 +876,8 @@ func _begin_swing(player, centers: Array, normal: Vector3, rid: RID) -> bool:
 func _move_swing(player, delta: float) -> void:
 	_under_load = true
 	_pace = 0.0
-	_swing_time = minf(_swing_time + delta, SWING_TIME)
-	var along := smoothstep(0.0, SWING_TIME, _swing_time) * _swing_length
+	_swing_time = minf(_swing_time + delta, _swing_span)
+	var along := smoothstep(0.0, _swing_span, _swing_time) * _swing_length
 	var passed := 0.0
 	var next := _swing[-1]
 	for i in range(1, _swing.size()):
@@ -855,7 +895,9 @@ func _move_swing(player, delta: float) -> void:
 	if along >= _swing_length * 0.5:
 		player.wall_n = _swing_normal
 		_wall_rid = _swing_rid
-	if _swing_time >= SWING_TIME:
+	if _swing_time >= _swing_span:
+		if _swing_span < SWING_TIME:
+			_heave = 1.0
 		var onto := is_under(_swing_normal)
 		var out := _horizontal(_swing[0] - _swing[-1])
 		_swing.clear()
@@ -926,12 +968,14 @@ func _climb_distance(player, delta: float, moving: bool) -> float:
 		if _pull_clock >= period - PHASE_EPSILON:
 			player.pull_count = (player.pull_count + 1) & 4095
 			_pull_clock = 0.0
+			_plant_age = 0.0
 		var step := minf(remaining, period - _pull_clock)
 		var start := _pull_clock / period
 		_pull_clock += step
 		distance += _pull_area(_pull_clock / period) - _pull_area(start)
 		remaining -= step
 	distance *= period * Tuning.CLIMB_SPEED * _heave
+	_full_pull = _heave >= 1.0
 	_pace = minf(distance / delta, Tuning.CLIMB_SPEED)
 	return distance
 
@@ -1259,6 +1303,7 @@ func _plan_mantle_at(player, offset: Vector3) -> bool:
 		return false
 	_mantle_from = start
 	_mantle_back = false
+	_vault = false
 	_mantle_path.assign([lift, land])
 	return true
 
@@ -1284,6 +1329,15 @@ func _move_mantle(player, delta: float) -> void:
 			# Something is in the way after all: back to the grip below the lip.
 			_mantle_back = true
 			_mantle_path.assign([Vector3(_mantle_from.x, player.global_position.y, _mantle_from.z), _mantle_from])
+		return
+	if _vault and not _mantle_back and (_mantle_path.size() < 2 or next.is_equal_approx(_mantle_path[0])):
+		# The last pull of the arms goes into the jump.
+		_vault = false
+		var on: Vector3 = -_horizontal(player.wall_n) * Tuning.CLIMB_SPEED * _weapon_speed(player)
+		_mantle_path.clear()
+		_leave_wall(player)
+		_throw(player, on + Vector3.UP * Tuning.VAULT_RISE)
+		vaulted.emit()
 		return
 	if next.is_equal_approx(_mantle_path[0]):
 		_mantle_path.pop_front()
@@ -1586,7 +1640,7 @@ func _release_wall(player) -> void:
 func _begin_transfer(player, target: WallHit, delta: float) -> bool:
 	if _claw_long:
 		_end_long() # the long claw is given up for this one
-	_drift = Vector3.ZERO
+	player.drift = Vector3.ZERO
 	_destination = target
 	_transfer_origin_mode = player.mode
 	_pull_clock = Tuning.CLIMB_PULL_PERIOD
@@ -1817,6 +1871,7 @@ func _step_launch(player, delta: float, allow_attach: bool = true) -> bool:
 			return true
 	if _launch_time <= 0.0:
 		_leave_wall(player)
+		_throw(player, player.velocity)
 	return true
 
 
@@ -1878,6 +1933,8 @@ func _step_dash(player, delta: float) -> bool:
 				_departure_guard = 0.0
 				_attach(player, held)
 				_show_wall_context(player)
+			else:
+				_throw(player, player.velocity)
 	return true
 
 
@@ -1918,7 +1975,7 @@ func _attach(player, hit: WallHit) -> void:
 	_under_way = Vector3.ZERO
 	_carry_way = Vector3.ZERO
 	_drop_input = Vector2.ZERO
-	_drift = Vector3.ZERO
+	player.drift = Vector3.ZERO
 	_move_onto(player, hit)
 	player.wall_n = hit.normal
 	_wall_rid = hit.rid
@@ -1996,6 +2053,15 @@ func _lock_face(player) -> void:
 func _drop_off(player) -> void:
 	if player.mode == player.Mode.WALL:
 		_leave_wall(player)
+
+
+# Off the claws and into the air with this velocity. The floor and wall last touched on foot are forgotten first,
+# or the next tick would walk on them.
+func _throw(player, from: Vector3) -> void:
+	player.velocity = Vector3.ZERO
+	player.move_and_slide()
+	player.velocity = from
+	player.throw(from)
 
 
 func _leave_wall(player) -> void:
@@ -2104,12 +2170,12 @@ func foot_velocity(player, cmd: PlayerCommand, grounded: bool, delta: float) -> 
 	var way := _foot_way(player, cmd.move)
 	var scale := _weapon_speed(player)
 	if grounded:
-		_drift = Vector3.ZERO
+		player.drift = Vector3.ZERO
 		if not player.crouched and _floor_holds(player):
 			if cmd.jump_pressed:
-				_drift = way * Tuning.CLIMB_SPEED * scale
+				player.drift = way * _push_off(player)
 				_pull_clock = Tuning.CLIMB_PULL_PERIOD
-				return _drift
+				return player.drift
 			floor_climbing = true
 			if way.length() >= Tuning.WALL_INPUT_MIN:
 				_load(cmd.move)
@@ -2125,18 +2191,17 @@ func foot_velocity(player, cmd: PlayerCommand, grounded: bool, delta: float) -> 
 			_climb_distance(player, delta, false)
 			return Vector3.ZERO
 		return way * (Tuning.CLIMBER_CROUCH_SPEED if player.crouched else Tuning.CLIMBER_FOOT_SPEED) * scale
-	var steer := way * Tuning.CLIMBER_FOOT_SPEED * scale
-	if _drift.is_zero_approx():
-		return steer
-	if player.is_on_wall():
-		_drift = _drift.slide(player.get_wall_normal())
-		_drift.y = 0.0
-	var along: bool = steer.is_zero_approx() or steer.normalized().dot(_drift.normalized()) > 0.7
-	_drift = _drift.move_toward(steer, (Tuning.DRIFT_FADE if along else Tuning.DRIFT_BRAKE) * delta)
-	if _drift.length() <= steer.length():
-		_drift = Vector3.ZERO
-		return steer
-	return _drift
+	return player.coast(way * Tuning.CLIMBER_FOOT_SPEED * scale, delta)
+
+
+# The level speed of a jump off a held floor or deck: more while a claw has just bitten and the arms pull hardest.
+func _push_off(player) -> float:
+	var speed := Tuning.CLIMB_SPEED * _weapon_speed(player)
+	if _plant_age > Tuning.PLANT_JUMP_WINDOW or not _full_pull:
+		return speed
+	speed = maxf(speed, minf(Tuning.PLANT_JUMP_SPEED * _weapon_speed(player), Tuning.PLANT_JUMP_LIMIT))
+	plant_jumped.emit(speed)
+	return speed
 
 
 func _floor_holds(player) -> bool:
@@ -2192,6 +2257,9 @@ func _open_claws(sides: int, long: bool) -> void:
 	_claw_phase = ClawPhase.FLYING
 	_claw_sides = sides
 	_claw_long = long
+	_drum_locked = false
+	_swung = 0.0
+	_winch = 0.0
 	_claw_serial = (_claw_serial + 1) & 255
 	_claw_age = 0.0
 
@@ -2199,11 +2267,11 @@ func _open_claws(sides: int, long: bool) -> void:
 # One key, two reaches. Held, it is always the long claw; let go before LONG_REACH_HOLD it was a tap, the short
 # grab. Nothing goes out until it is known which. A hold made while a claw is out goes off the moment it is home,
 # and so does one whose claw came back with nothing; a hold that has brought the body somewhere is spent.
-# While the long claw pulls, a tap lets go of it, and nothing else the player does will.
+# S held as it bites winds the winch first (_braces). While the long claw pulls, a tap lets go of it, and nothing else the player does will.
 func _read_grab(player, cmd: PlayerCommand, delta: float) -> void:
 	_grab = false
 	_cancel = false
-	# A key that went down unseen, in a menu or before a respawn, is a press too.
+	# A key that went down unseen, in a menu, is a press too. One from before a respawn never gets here.
 	if cmd.grab_pressed or cmd.grab and not _key_down:
 		_pressing = true
 		_hold_time = 0.0
@@ -2248,6 +2316,9 @@ func _fire_long(player) -> void:
 # True while the reel moves the body. Until then the claw is only on its way and the body does as it did.
 func _step_long(player, cmd: PlayerCommand, delta: float) -> bool:
 	_claw_age += delta
+	var back := cmd.move.y >= 0.5
+	var back_pressed := back and not _back_down
+	_back_down = back
 	match _claw_phase:
 		ClawPhase.FLYING:
 			if cmd.grab:
@@ -2260,6 +2331,11 @@ func _step_long(player, cmd: PlayerCommand, delta: float) -> bool:
 			_claw_timer -= delta
 			if _cancel or not is_instance_valid(_reel.collider):
 				_claw_phase = ClawPhase.RETRACTING
+				_winch = 0.0
+			elif _braces(player, cmd):
+				_winch += delta
+				player.velocity = Vector3.ZERO
+				return true
 			elif _claw_timer <= PHASE_EPSILON:
 				_begin_reel(player)
 				_step_reel(player, delta)
@@ -2267,6 +2343,8 @@ func _step_long(player, cmd: PlayerCommand, delta: float) -> bool:
 		ClawPhase.REELING:
 			if _cancel or not is_instance_valid(_reel.collider):
 				_let_go(player, delta)
+			elif _drum_locked or back_pressed and _can_swing(player):
+				_step_swing_cable(player, back, delta)
 			else:
 				_step_reel(player, delta)
 			return true
@@ -2278,6 +2356,68 @@ func _step_long(player, cmd: PlayerCommand, delta: float) -> bool:
 		ClawPhase.BROKEN:
 			_step_broken(player, delta)
 	return false
+
+
+# Pulling back against the cable from a hold or a floor: S, until the winch slips.
+func _braces(player, cmd: PlayerCommand) -> bool:
+	if cmd.move.y < 0.5 or _winch >= Tuning.WINCH_SLIP - PHASE_EPSILON:
+		return false
+	if player.mode == player.Mode.WALL:
+		return _glide.is_empty() and _swing.is_empty() and _mantle_path.is_empty()
+	return player.mode == player.Mode.GROUND and player.is_on_floor()
+
+
+func _can_swing(player) -> bool:
+	return _swung < Tuning.SWING_LIMIT and _claw_point.y - _shoulder(player, _claw_next).y >= Tuning.SWING_ABOVE
+
+
+# One tick on the locked cable: a free body that cannot get further from the claw than it has been.
+func _step_swing_cable(player, back: bool, delta: float) -> void:
+	player.wall_ctx = ""
+	clear_marker()
+	var middle := Vector3.UP * _center_height(player)
+	var start: Vector3 = player.global_position
+	var velocity: Vector3 = player.velocity
+	if not _drum_locked:
+		_drum_locked = true
+		_taut = false
+		_cable = (start + middle).distance_to(_claw_point)
+	_swung += delta
+	velocity.y -= Tuning.GRAVITY * delta
+	var next := start + middle + velocity * delta
+	var out := next - _claw_point
+	if out.length() > _cable:
+		out = out.normalized()
+		var pulling := velocity.dot(out)
+		if pulling > 0.0:
+			var speed := velocity.length()
+			velocity -= out * pulling
+			if not _taut:
+				# The catch turns the speed round the claw instead of killing it.
+				_taut = true
+				velocity = velocity.normalized() * speed * (1.0 - Tuning.SWING_LOSS)
+				cable_caught.emit(speed)
+		next = _claw_point + out * _cable
+	else:
+		_cable = maxf(out.length(), 1.0)
+	velocity = velocity.limit_length(Tuning.SWING_SPEED)
+	var collision: KinematicCollision3D = player.move_and_collide(next - middle - start)
+	if collision:
+		velocity = velocity.slide(collision.get_normal())
+		player.move_and_collide(collision.get_remainder().slide(collision.get_normal()))
+	player.velocity = velocity
+	var line := _ray(player, player.global_position + middle, _claw_point.lerp(player.global_position + middle, 0.03))
+	if not line.is_empty() or collision and collision.get_normal().y > 0.7:
+		_let_go(player, delta) # something crosses the cable, or the feet are down
+	elif not back or _swung >= Tuning.SWING_LIMIT or not _can_swing(player):
+		_drum_locked = false
+		_pull_speed = maxf(0.0, velocity.dot((_reel.feet - player.global_position).normalized()))
+		_reel_time = 0.0
+
+
+## How far the winch is wound up while the body braces, 0 to 1.
+func winch_load() -> float:
+	return minf(_winch / Tuning.WINCH_FULL, 1.0)
 
 
 func _fly_claw(player, delta: float) -> void:
@@ -2360,10 +2500,16 @@ func _begin_reel(player) -> void:
 	if player.crouched != _reel_crouched:
 		_reel_feet(player, _reel)
 	_pull_speed = clampf(player.velocity.dot((_reel.feet - player.global_position).normalized()), 0.0, Tuning.LONG_REEL_SPEED)
+	var load := winch_load()
+	_reel_top = lerpf(Tuning.LONG_REEL_SPEED, Tuning.WINCH_SPEED, load)
+	_pull_speed = maxf(_pull_speed, Tuning.LONG_REEL_SPEED * load)
+	if load > 0.0:
+		winch_released.emit(load)
+	_winch = 0.0
 	settle_speed = _pull_speed
 	_release_wall(player)
 	_under_way = Vector3.ZERO
-	_drift = Vector3.ZERO
+	player.drift = Vector3.ZERO
 	_stuck_ticks = 0
 	_reel_time = 0.0
 	_reel_rounds = 0
@@ -2384,8 +2530,10 @@ func _step_reel(player, delta: float) -> void:
 	var start: Vector3 = player.global_position
 	var goal := _reel.feet if _reel_by == Vector3.INF else _reel_by
 	var left := start.distance_to(_reel.feet)
-	var limit := lerpf(Tuning.LONG_CLAMP_SPEED, Tuning.LONG_REEL_SPEED, minf(left / Tuning.LONG_CLAMP_DISTANCE, 1.0))
-	var speed := minf(move_toward(_pull_speed, Tuning.LONG_REEL_SPEED, Tuning.LONG_REEL_ACCELERATION * delta), limit)
+	_reel_top = move_toward(_reel_top, Tuning.LONG_REEL_SPEED, Tuning.WINCH_FADE * delta)
+	var limit := lerpf(Tuning.LONG_CLAMP_SPEED, _reel_top,
+		minf(left / (Tuning.LONG_CLAMP_DISTANCE * _reel_top / Tuning.LONG_REEL_SPEED), 1.0))
+	var speed := minf(move_toward(_pull_speed, _reel_top, Tuning.LONG_REEL_ACCELERATION * delta), limit)
 	var next := start.move_toward(goal, minf((_pull_speed + speed) * 0.5, limit) * delta)
 	_pull_speed = speed
 	settle_speed = maxf(settle_speed, speed)
@@ -2470,11 +2618,11 @@ func _finish_reel(player, delta: float) -> void:
 
 # A tap in the pull: the claw comes home and the body flies on with the speed it has.
 func _let_go(player, delta: float) -> void:
-	var speed: Vector3 = player.velocity
+	var speed: Vector3 = (player.velocity as Vector3).limit_length(Tuning.WINCH_THROW)
 	_leave_wall(player)
 	_claw_phase = ClawPhase.RETRACTING
 	_reel = null
-	_drift = Vector3(speed.x, 0.0, speed.z)
+	player.drift = Vector3(speed.x, 0.0, speed.z)
 	player.velocity = speed + Vector3.DOWN * Tuning.GRAVITY * delta
 	player.move_and_slide()
 	player.mode = player.Mode.GROUND if player.is_on_floor() else player.Mode.AIR
@@ -2494,6 +2642,7 @@ func break_reach(player) -> void:
 	_reach_lock = Tuning.CLAW_LOCK
 	_pressing = _key_down # still held when the lock ends, it reaches again
 	_tap_waits = false
+	_winch = 0.0
 	if _claw_phase == ClawPhase.IDLE or _claw_phase == ClawPhase.BROKEN:
 		return
 	var speed: Vector3 = player.velocity * Tuning.CLAW_BREAK_KEEP
@@ -2505,7 +2654,7 @@ func break_reach(player) -> void:
 	else:
 		_leave_wall(player)
 		_dash_catching = false
-		_drift = Vector3(speed.x, 0.0, speed.z)
+		player.drift = Vector3(speed.x, 0.0, speed.z)
 	player.velocity = speed
 	_claw_phase = ClawPhase.BROKEN
 	_claw_timer = Tuning.CLAW_BROKEN_TIME

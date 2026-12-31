@@ -9,10 +9,10 @@ when a cue starts (running loops: every 0.1 s):
 
 | Bus | When | Filter |
 |---|---|---|
-| Blocked | level geometry between the camera and the source | low-pass 750 Hz, -7 dB |
-| Behind | more than 105 degrees off straight ahead | low-pass 2.2 kHz |
-| Below | more than 30 degrees under | low-pass 1.1 kHz |
-| Above | more than 30 degrees over | high-pass 450 Hz |
+| Blocked | level geometry between the camera and the source | low-pass 900 Hz, -4 dB |
+| Behind | more than 100 degrees off straight ahead | low-pass 950 Hz, steep |
+| Below | more than 25 degrees under | low-pass 520 Hz, +3 dB |
+| Above | more than 25 degrees over | high-pass 500 Hz, +7 dB |
 
 Hurt stays a left/right pan made from the server's angle, muffled when the shot came from behind.
 
@@ -205,27 +205,90 @@ var braking: bool: # level or vertical motion is shedding its speed before thrus
 Until then both read as absent: no brake is heard and no start coughs, and nothing else changes.
 `tests/feedback_test.gd` counts the loop voices: with the brake there are four (`move._shots.size() + 4`); the knife's hum is a fifth, made when the knife is first in hand.
 
-## Loudness (RMS dBFS as played, before the direction filter; "-" is out of range)
+## Hearing ranges (metres; past them a cue from away is silent)
+Bots hear by these. RANGES in move_audio.gd and, for the loops and guns, the constants named; audio_test checks this table.
 
-| Cue | Own | 5 m | 20 m | 50 m | 100 m | range m |
-|---|---|---|---|---|---|---|
-| Rifle shot | -24 | -19 | -23 | -32 | -41 | 260 |
-| Sniper shot | -22 | -19 | -20 | -25 | -33 | 360 |
-| Pistol shot | -28 | -22 | -30 | -40 | -50 | 200 |
-| Knife slash | -31 | -26 | -47 | - | - | 28 |
-| Bullet impact |  | -26 | -39 | -52 | - | 90 |
-| Blade on armour |  | -28 | -45 | - | - | 40 |
-| Footstep | -39 | -29 | - | - | - | 20 |
-| Heavy landing | -31 | -22 | -36 | -52 | - | 70 |
-| Engine, cruising | -41 | -29 | -42 | -53 | -70 | 120 |
-| Claw strike | -32 | -21 | -36 | -52 | - | 70 |
-| Dash | -36 | -25 | -39 | -55 | - | 70 |
-| Reload step | -29 | -24 | -41 | - | - | 45 |
-| Weapon draw lock | -34 | -28 | -46 | - | - | 35 |
-| Claw fire | -33 | -17 | -31 | -44 | - | 90 |
-| Claw latch | -33 | -17 | -31 | -45 | - | 80 |
-| Cable break | -33 | -17 | -30 | -42 | -63 | 110 |
-| Fall of a body |  | -18 | -32 | -45 | - | 90 |
-| Hit tick | -24 |  |  |  |  |  |
-| Headshot | -24 |  |  |  |  |  |
-| Kill | -20 |  |  |  |  |  |
+| Cue | Range |
+|---|---|
+| STEP | 55 |
+| JUMP | 55 |
+| LAND | 65 |
+| THUD | 80 |
+| CATCH | 70 |
+| SCRAPE | 60 |
+| DASH | 90 |
+| LEAP | 90 |
+| START | 100 |
+| IGNITE | 100 |
+| CUTOUT | 90 |
+| SHIFT | 70 |
+| SPUTTER | 70 |
+| RECHARGE | 30 |
+| RELEASE | 65 |
+| CORNER | 65 |
+| MANTLE | 65 |
+| REACH | 80 |
+| SNAP_BACK | 80 |
+| TRANSFER_HIT | 100 |
+| SETTLE | 70 |
+| SERVO | 60 |
+| CLAW | 90 |
+| COUGH | 60 |
+| SLAP | 70 |
+| LOAD | 80 |
+| CREAK | 60 |
+| HANG_DROP | 70 |
+| RELOAD | 45 |
+| SWITCH | 35 |
+| DRAW | 35 |
+| CLAW_FIRE | 100 |
+| CLAW_LATCH | 100 |
+| CABLE_BREAK | 110 |
+| CLAW_MISS | 80 |
+| COAST | 70 |
+| SKID | 80 |
+| KICK | 90 |
+| CABLE_LET | 80 |
+| SPARK | 70 |
+| PITON | 80 |
+| CABLE_CATCH | 80 |
+| ENGINE (ENGINE_RANGE) | 110 |
+| PULL (PULL_RANGE) | 80 |
+| CABLE, REEL (CABLE_RANGE) | 90 |
+| Death, respawn of the opponent | 100, 60 |
+| Rifle, sniper, pistol shot | 260, 360, 200 |
+| Knife slash, heavy stab | 28, 40 |
+| Bullet impact, blade landing | 90, 40 |
+
+## The movement techniques (`feedback/move_audio.gd`)
+| Signal or state | Heard as |
+|---|---|
+| steam_kicked, late_burned, slammed, shot_pushed (quiet) | jetpack/brake_kick |
+| skidded, then every 0.55 s while `skidding` | jetpack/skid |
+| piton_struck, piton_left | jetpack/piton; brake_kick if kicked off, else climber/release |
+| plant_jumped, vaulted, corner_whipped | feedback/leap, feedback/dash, feedback/dash |
+| winch_load(), winch_released | claw/winch_loop rising with the load, claw/release |
+| cable_caught | claw/cable_catch |
+| claw_guarded | claw/guard (gun_audio.gd), in place of the knife sound |
+| lightness() | the engine loop's pitch |
+
+The signals fire on the own machine only. Of an opponent: a skid is told by ground speed, a kick by the boost flag,
+a winding winch by a latched claw. Their piton, winch groan, cable catch, clang-free shots and turn brake are not heard.
+
+## The opponent over you
+While somebody else is heard moving inside their range, your own engine drops 5 dB and the ambience 6 dB.
+
+## Levels as measured (RMS dBFS over the cue, straight ahead; "own" is yours, centred)
+Your own movement is 11 dB under what it was; gunfire and hit confirmation are unchanged.
+
+| Cue | own before | own now | theirs 15 m | 30 m | 50 m |
+|---|---|---|---|---|---|
+| Footstep | -39 | -50 | -31 | -41 | -59 |
+| Heavy landing | -31 | -42 | -29 | -37 | -46 |
+| Dash | -36 | -47 | -29 | -37 | -45 |
+| Claw strike | -34 | -45 | -29 | -37 | -45 |
+| Claw throw | -33 | -44 | -28 | -36 | -43 |
+| Claw bite | -33 | -44 | -29 | -37 | -44 |
+| Engine, cruising | -41 | -52 | -29 | -37 | -44 |
+| Climber pull | -43 | -54 | -28 | -37 | -45 |
+| Claw reel | -39 | -50 | -31 | -39 | -46 |

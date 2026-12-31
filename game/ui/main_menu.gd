@@ -2,6 +2,7 @@ extends Control
 
 const MenuStyle := preload("res://ui/menu_style.gd")
 const HowToPlay := preload("res://ui/how_to_play.gd")
+const FilmMenu := preload("res://ui/film_menu.gd")
 ## Main menu. Emits intents; integration wires them to Net. Never calls Net itself.
 
 signal play_pressed()
@@ -20,6 +21,7 @@ var film_button: Button
 var quit_button: Button
 var how_to_button: Button
 var how_to: HowToPlay
+var film_menu: FilmMenu
 var cancel_button: Button
 var error_label: Label
 var buttons_box: VBoxContainer
@@ -152,7 +154,7 @@ func _build() -> void:
 	MenuStyle.choice(buttons_box, "Opponent", MenuStyle.OPPONENT, Vector2(64, 40))
 	film_button = MenuStyle.icon_button(buttons_box, "FilmButton", &"film", Vector2(0, 44))
 	film_button.add_theme_color_override("icon_normal_color", MenuStyle.STEEL)
-	film_button.pressed.connect(func() -> void: film_pressed.emit())
+	film_button.pressed.connect(func() -> void: film_menu.open())
 
 	state_box = VBoxContainer.new()
 	state_box.name = "State"
@@ -188,6 +190,9 @@ func _build() -> void:
 	how_to = HowToPlay.new()
 	add_child(how_to)
 	how_to.closed.connect(_on_how_to_closed)
+	film_menu = FilmMenu.new()
+	add_child(film_menu)
+	film_menu.picked.connect(func() -> void: film_pressed.emit())
 
 
 func _on_how_to_closed() -> void:
@@ -206,6 +211,7 @@ func set_state(headline: String, detail: String = "") -> void:
 	var waiting := not headline.is_empty()
 	if waiting:
 		how_to.visible = false
+		film_menu.close()
 	if waiting and not state_box.visible:
 		spinner.seconds = 0.0
 	buttons_box.visible = not waiting

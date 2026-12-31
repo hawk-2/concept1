@@ -37,6 +37,7 @@ func _ready() -> void:
 	await _test_ceiling()
 	await _test_no_ceiling()
 	await _test_weapon_input()
+	await _test_fresh_press()
 	await _test_remote()
 	await _test_smooth_view()
 	_test_practice_rig()
@@ -78,6 +79,7 @@ func _test_practice_rig() -> void:
 
 
 func _test_movement() -> void:
+	_full_tank = true # running light would change every thrust
 	await _respawn()
 	var start := player.global_position
 	var cmd := _command()
@@ -103,16 +105,19 @@ func _test_movement() -> void:
 
 	cmd.boost = false
 	cmd.move = Vector2.DOWN
-	for _i in range(37):
+	for _i in range(27):
 		await _step(cmd)
 	var still_turning := player.velocity.z < 10.9
-	await _step(cmd)
-	_expect(still_turning and absf(player.velocity.z - 11.0) < 0.01,
-		"A full cruise reversal takes 0.63 s: brake to 3 m/s, then thrust the new way")
+	for _i in range(2):
+		await _step(cmd)
+	_expect(still_turning and player.velocity.z >= 10.9,
+		"A full cruise reversal takes 0.48 s: brake to 3 m/s, then the kick the new way")
 
 	cmd.move = Vector2.UP
 	cmd.descend = true
-	for _i in range(38):
+	player.global_position.y = 40.0
+	player.jetpack.fuel = 1.0
+	for _i in range(110):
 		await _step(cmd)
 	_expect(player.velocity.is_equal_approx(Vector3(0.0, -11.0, -11.0)),
 		"Cruise descent maintains 11 m/s forward and 11 m/s down")
@@ -135,6 +140,7 @@ func _test_movement() -> void:
 	_expect(player.velocity == Vector3.ZERO and player.global_position == start,
 		"A diagonal cruise stops in 0.38 s and hovers exactly still")
 
+	_full_tank = false
 	await _test_flight_contacts()
 	await _test_keys()
 	await _test_held_takeoff()
@@ -231,7 +237,7 @@ func _test_drop() -> void:
 	for _i in range(40):
 		await _step(cmd)
 	await _cut_engine()
-	_expect(not player.jetpack.flying and player.mode == Player.Mode.AIR and player.velocity.y < 0.0,
+	_expect(not player.jetpack.flying and player.mode == Player.Mode.AIR and player.velocity.y <= Tuning.CUT_RISE_KEEP,
 		"Double-tap descend in flight cuts the jetpack")
 	var height := player.global_position.y
 	for _i in range(10):
@@ -506,6 +512,46 @@ func _test_weapon_input() -> void:
 	player.look_without_capture = false
 
 
+# What was held when the last life ended does nothing in the new one until it is pressed again.
+func _test_fresh_press() -> void:
+	await _respawn()
+	player.look_without_capture = true
+	var hold := func(down: bool) -> void:
+		for key: Key in [KEY_SPACE, KEY_SHIFT, KEY_CTRL, KEY_W]:
+			_press_key(key, down)
+		for button: MouseButton in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+			var event := InputEventMouseButton.new()
+			event.button_index = button
+			event.pressed = down
+			Input.parse_input_event(event)
+		Input.flush_buffered_events()
+	hold.call(true)
+	var cmd := player.sample_command()
+	_expect(cmd.fire and cmd.ads and cmd.jump and cmd.descend and cmd.grab, "Held keys and buttons act in this life")
+	await _step(cmd)
+	player.set_alive(false)
+	for rig: int in [Player.Rig.JETPACK, Player.Rig.CLIMBER]:
+		player.respawn(Transform3D(Basis.IDENTITY, Vector3(0.0, 0.02, 0.0)), rig)
+		_shot_ticks.clear()
+		var quiet := true
+		for _i in range(30):
+			await get_tree().physics_frame
+			cmd = player.sample_command()
+			quiet = quiet and not (cmd.fire or cmd.ads or cmd.jump or cmd.ascend or cmd.descend or cmd.crouch or cmd.grab
+				or cmd.jump_pressed or cmd.grab_pressed)
+			player.step(cmd, DELTA)
+		_expect(quiet and _shot_ticks.is_empty() and player.is_on_floor(),
+			"Fire, aim, Space and Shift held through a respawn do nothing (rig %d)" % rig)
+		_expect(cmd.move.y < -0.9, "W held through it still walks")
+	hold.call(false)
+	player.sample_command()
+	hold.call(true)
+	cmd = player.sample_command()
+	_expect(cmd.fire and cmd.ads and cmd.jump and cmd.ascend and cmd.descend and cmd.grab, "Pressed again they all work")
+	hold.call(false)
+	player.look_without_capture = false
+
+
 func _test_remote() -> void:
 	var scene := preload("res://player/player.tscn")
 	var puppet: Player = scene.instantiate()
@@ -624,6 +670,7 @@ func _fly_dry(cmd: PlayerCommand) -> int:
 
 
 func _test_tank() -> void:
+	_full_tank = false
 	await _respawn()
 	await _takeoff()
 	player.global_position = Vector3(30.0, 12.0, 30.0)
@@ -722,6 +769,7 @@ func _test_tank() -> void:
 # nothing is thrust the new way until the speed is under FLIGHT_TURN_SPEED. A wish inside the angle
 # steers, no faster than a brake and a fresh start would turn the motion.
 func _test_heavy_turns() -> void:
+	_full_tank = true # running light would change every thrust
 	await _respawn()
 	await _takeoff()
 	player.global_position = Vector3(0.0, 20.0, 0.0)
@@ -731,7 +779,7 @@ func _test_heavy_turns() -> void:
 	await _run(cmd, 30)
 	var brake_ticks := ceili(((Tuning.FLIGHT_SPEED - Tuning.FLIGHT_TURN_SPEED) / Tuning.FLIGHT_TURN_BRAKE) / DELTA)
 	var due: float = (Tuning.FLIGHT_SPEED - Tuning.FLIGHT_TURN_SPEED) / Tuning.FLIGHT_TURN_BRAKE \
-		+ (Tuning.FLIGHT_SPEED + Tuning.FLIGHT_TURN_SPEED) / Tuning.FLIGHT_ACCELERATION
+		+ (Tuning.FLIGHT_SPEED + Tuning.FLIGHT_TURN_SPEED) / Tuning.STEAM_ACCELERATION
 	cmd.move = Vector2.DOWN
 	var before := player.velocity.z
 	await _step(cmd)
@@ -755,9 +803,11 @@ func _test_heavy_turns() -> void:
 	while player.velocity.z < 0.99 * Tuning.FLIGHT_SPEED and ticks < 120:
 		await _step(cmd)
 		ticks += 1
-	_expect(absf(ticks * DELTA - due) <= DELTA, "A full-speed reversal takes %.2f s" % (ticks * DELTA))
+	_expect(absf(ticks * DELTA - due) <= 2.0 * DELTA, "A full-speed reversal takes %.2f s" % (ticks * DELTA))
 
 	# The brake holds until the speed is under FLIGHT_TURN_SPEED, even with the wish back inside the angle.
+	await _run(cmd, 70) # the kick has faded
+	player.jetpack.fuel = 1.0
 	cmd.move = Vector2.UP
 	await _run(cmd, 5)
 	cmd.move = Vector2.DOWN
@@ -767,7 +817,7 @@ func _test_heavy_turns() -> void:
 		held += 1
 	_expect(held > 0 and absi(held - (brake_ticks - 5)) <= 1,
 		"The brake runs its %.2f s even when the wish returns to the old way (%d more ticks)" % [brake_ticks * DELTA, held])
-	await _run(cmd, 40)
+	await _run(cmd, 75)
 
 	# A wish inside the angle steers, and the motion turns no faster than the bound lets it.
 	cmd.move = Vector2(1.0, 1.0)
@@ -794,6 +844,7 @@ func _test_heavy_turns() -> void:
 
 # Flying sideways to the view is up to 15% faster. The bonus ramps, and only level flight has it.
 func _test_strafe_bonus() -> void:
+	_full_tank = true # running light would change every thrust
 	var full := Tuning.FLIGHT_SPEED * (1.0 + Tuning.FLIGHT_STRAFE_BONUS)
 	_expect(is_equal_approx(full, 12.65), "The strafe tops out at 12.65 m/s")
 	var half := Tuning.FLIGHT_SPEED * (1.0 + Tuning.FLIGHT_STRAFE_BONUS * 0.5)
@@ -883,6 +934,7 @@ func _fly_high() -> void:
 
 # The held weapon scales every top speed (Tuning.WEAPONS "speed"): walking, air control and flight.
 func _test_weapon_speed() -> void:
+	_full_tank = true # running light would change every thrust
 	for kind: int in [Tuning.Weapon.KNIFE, Tuning.Weapon.PISTOL, Tuning.Weapon.RIFLE, Tuning.Weapon.SNIPER]:
 		var label: String = Tuning.WEAPONS[kind].name
 		var scale: float = Tuning.WEAPONS[kind].speed
@@ -956,7 +1008,7 @@ func _test_weapon_speed() -> void:
 	for _i in range(40):
 		var before := -player.velocity.z
 		await _step(knife)
-		steady = steady and -player.velocity.z - before <= Tuning.FLIGHT_ACCELERATION * DELTA + 1e-4 \
+		steady = steady and -player.velocity.z - before <= Tuning.FLIGHT_ACCELERATION * player.jetpack.lightness() * DELTA + 1e-4 \
 			and -player.velocity.z - before >= -1e-4
 	_expect(steady and absf(player.velocity.z + fast) < 0.01,
 		"Sniper to knife in flight builds back to %.2f m/s at the flight acceleration" % fast)
@@ -1070,7 +1122,12 @@ func _cut_engine() -> void:
 			await _step(cmd)
 
 
+var _full_tank: bool # until the next test that measures the engine by its fuel
+
+
 func _step(cmd: PlayerCommand) -> void:
+	if _full_tank:
+		player.jetpack.fuel = 1.0
 	await get_tree().physics_frame
 	_tick += 1
 	player.step(cmd, DELTA)

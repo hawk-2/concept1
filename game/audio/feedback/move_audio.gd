@@ -23,8 +23,11 @@ const CORNER_TURN := 0.35 # radians between two faces for the body to be turning
 const SETTLE_GAP := 0.15 # settles closer together than this are one arrival
 const EMPTY_FUEL := 0.05
 const FULL_BOOST := 1.8 # seconds of boost that empty the tank
-const BURN_DB := -29.0 # the own engine at a middling speed; the loop files are normalized to their peaks
-const BURN_REMOTE_DB := -23.0 # before distance thins it
+const BURN_DB := -40.0 # the own engine at a middling speed; the loop files are normalized to their peaks
+const BURN_REMOTE_DB := -11.0 # somebody else's, before distance thins it
+const BURN_REMOTE_SLOW_DB := -5.0 # hovering they are still heard
+const OWN_DUCK_DB := 5.0 # off your own engine while somebody else is heard moving
+const REMOTE_NEAR := 10.0 # unit_size of every cue from away: its level is its gain at this distance
 const BURN_SLOW_DB := -9.0 # added hanging still
 const BURN_FAST_DB := 3.0 # added at top speed
 const BURN_SLOW_PITCH := 0.75
@@ -34,11 +37,11 @@ const BURN_RELEASE := 0.15
 const BRAKE_SAG := 0.07 # share of its pitch the engine loses under a brake
 # Level flight together with a full dive: the most speed the jetpack makes by itself.
 const TOP_SPEED_SQUARED := Tuning.FLIGHT_SPEED * Tuning.FLIGHT_SPEED + Tuning.FLIGHT_DESCEND_SPEED * Tuning.FLIGHT_DESCEND_SPEED
-const AFTERBURNER_DB := -25.0
-const AFTERBURNER_REMOTE_DB := -10.0
-const PULL_DB := -30.0
-const PULL_REMOTE_DB := -18.0
-const BRAKE_DB := -24.0 # the retro-thrust over the burner, which gives it room; only the own player's brake is published
+const AFTERBURNER_DB := -36.0
+const AFTERBURNER_REMOTE_DB := -7.0
+const PULL_DB := -41.0
+const PULL_REMOTE_DB := -7.0
+const BRAKE_DB := -35.0 # the retro-thrust over the burner, which gives it room; only the own player's brake is published
 const BRAKE_RISE := 0.3 # seconds of brake over which the strain rises to its pitch
 const HANG_NORMAL_Y := -0.7 # a held face pointing this far down is a deck or ceiling overhead
 const HANG_CREAK := 2.4 # seconds of hanging without a strike between creaks
@@ -46,14 +49,15 @@ const HANG_PITCH := 0.88 # the claws sound lower overhead
 const HUM_DB := -34.0 # the powered knife at rest: barely there
 const RELOAD_AT: Array[float] = [0.12, 0.56, 0.875] # shares of a reload at which its steps are heard from away
 const AIM_EVERY := 0.1 # seconds between fresh looks at where a running loop is heard from
-const CABLE_DB := -20.0
-const CABLE_REMOTE_DB := -8.0
-const DEATH_DB := -8.0
+const CABLE_DB := -31.0
+const CABLE_REMOTE_DB := -3.0
+const DEATH_DB := -5.0
 const CLAW_PHASES: Array[String] = ["idle", "flying", "latched", "reeling", "retracting", "broken"]
 
 enum Cue { STEP, JUMP, LAND, THUD, CATCH, SCRAPE, DASH, LEAP, START, IGNITE, CUTOUT, SHIFT, SPUTTER, RECHARGE,
 	RELEASE, CORNER, MANTLE, REACH, SNAP_BACK, TRANSFER_HIT, SETTLE, SERVO, CLAW, COUGH,
-	SLAP, LOAD, CREAK, HANG_DROP, RELOAD, SWITCH, DRAW, CLAW_FIRE, CLAW_LATCH, CABLE_BREAK, CLAW_MISS }
+	SLAP, LOAD, CREAK, HANG_DROP, RELOAD, SWITCH, DRAW, CLAW_FIRE, CLAW_LATCH, CABLE_BREAK, CLAW_MISS,
+	COAST, SKID, KICK, CABLE_LET, SPARK, PITON, CABLE_CATCH }
 enum Surface { BRICK, CONCRETE, STEEL }
 
 # One file per Cue, under res://audio, without the ending; empty where a set of variations stands in.
@@ -62,7 +66,9 @@ const CUE_FILES := ["", "feedback/jump", "feedback/land", "jetpack/thud", "feedb
 	"jetpack/sputter", "jetpack/recharge", "climber/release", "climber/corner", "climber/mantle",
 	"climber/reach", "climber/snap_back", "climber/transfer_hit", "climber/settle", "", "", "jetpack/cough",
 	"", "", "climber/hang_creak", "climber/hang_drop", "", "", "",
-	"claw/fire", "claw/latch", "claw/break", "claw/miss"]
+	"claw/fire", "claw/latch", "claw/break", "claw/miss",
+	"jetpack/coast", "jetpack/skid", "jetpack/brake_kick", "claw/release", "claw/spark",
+	"jetpack/piton", "claw/cable_catch"]
 const STEP_FILES := ["feedback/step_0", "feedback/step_1", "feedback/step_2"]
 const SERVO_FILES := ["climber/servo_0", "climber/servo_1", "climber/servo_2"]
 const CLAW_FILES := ["climber/claw_brick_0", "climber/claw_brick_1", "climber/claw_brick_2",
@@ -70,23 +76,33 @@ const CLAW_FILES := ["climber/claw_brick_0", "climber/claw_brick_1", "climber/cl
 	"climber/claw_steel_0", "climber/claw_steel_1", "climber/claw_steel_2"]
 const HANG_FILES := ["climber/hang_load_0", "climber/hang_load_1", "climber/hang_load_2"]
 const LOOP_FILES := ["feedback/hover", "feedback/boost", "climber/pull_loop", "jetpack/brake_loop", "gun/knife_idle",
-	"claw/cable_loop", "claw/reel_loop"]
+	"claw/cable_loop", "claw/reel_loop", "claw/winch_loop"]
 const DEATH_FILE := "feedback/death" # somebody else going down
 const OWN_DEATH_FILE := "feedback/own_death"
 const RESPAWN_FILE := "feedback/respawn"
 const OWN_DEATH_DB := -14.0
 const RESPAWN_DB := -18.0
-const RESPAWN_REMOTE_DB := -9.0
-# Flat voices for the own player are quieter than the positional ones, which thin out with distance.
-const LOCAL_GAINS := [-23.0, -23.0, -21.0, -18.0, -23.0, -27.0, -22.0, -22.0, -24.0, -22.0, -22.0, -22.0, -23.0,
-	-27.0, -26.0, -22.0, -23.0, -27.0, -20.0, -17.0, -25.0, -25.0, -19.0, -21.0,
-	-28.0, -20.0, -28.0, -20.0, -28.0, -28.0, -28.0, -20.0, -19.0, -19.0, -23.0]
-const REMOTE_GAINS := [-15.0, -16.0, -15.0, -12.0, -15.0, -18.0, -14.0, -14.0, -16.0, -12.0, -13.0, -14.0, -16.0,
-	-20.0, -17.0, -14.0, -15.0, -18.0, -13.0, -10.0, -16.0, -17.0, -12.0, -15.0,
-	-20.0, -13.0, -20.0, -13.0, -10.0, -10.0, -11.0, -8.0, -7.0, -6.0, -12.0]
-const RANGES := [35.0, 30.0, 45.0, 70.0, 60.0, 50.0, 70.0, 70.0, 90.0, 90.0, 70.0, 60.0, 60.0, 20.0, 40.0, 50.0,
-	50.0, 60.0, 60.0, 90.0, 55.0, 35.0, 70.0, 50.0,
-	60.0, 70.0, 40.0, 55.0, 45.0, 35.0, 35.0, 90.0, 80.0, 110.0, 60.0]
+const RESPAWN_REMOTE_DB := -6.0
+# Your own movement lies well under the opponent's: their step at 30 m and their engine at 50 m are louder than yours.
+const LOCAL_GAINS := [-34.0, -34.0, -32.0, -29.0, -34.0, -38.0, -33.0, -33.0, -35.0, -33.0, -33.0, -33.0, -34.0,
+	-38.0, -37.0, -33.0, -34.0, -38.0, -31.0, -28.0, -36.0, -36.0, -30.0, -32.0,
+	-39.0, -31.0, -39.0, -31.0, -39.0, -39.0, -39.0, -31.0, -30.0, -30.0, -34.0,
+	-33.0, -32.0, -30.0, -33.0, -37.0, -32.0, -31.0]
+const REMOTE_GAINS := [-4.0, -4.0, -8.0, -7.0, -5.0, -11.0, -6.0, -7.0, -7.0, -7.0, -9.0, -7.0, -7.0,
+	-12.0, -9.0, -10.0, -7.0, -5.0, -6.0, -6.0, -6.0, -8.0, -5.0, -8.0,
+	-4.0, -5.0, -4.0, -5.0, -6.0, -8.0, -8.0, -7.0, -7.0, -6.0, -6.0,
+	-7.0, -6.0, -5.0, -7.0, -8.0, -6.0, -6.0]
+# How far each cue from away is heard, in metres. CUES.md carries the same table, and bots hear by it.
+const RANGES := [55.0, 55.0, 65.0, 80.0, 70.0, 60.0, 90.0, 90.0, 100.0, 100.0, 90.0, 70.0, 70.0, 30.0, 65.0, 65.0,
+	65.0, 80.0, 80.0, 100.0, 70.0, 60.0, 90.0, 60.0,
+	70.0, 80.0, 60.0, 70.0, 45.0, 35.0, 35.0, 100.0, 100.0, 110.0, 80.0,
+	70.0, 80.0, 90.0, 80.0, 70.0, 80.0, 80.0]
+const ENGINE_RANGE := 110.0
+const PULL_RANGE := 80.0
+const CABLE_RANGE := 90.0
+const WINCH_DB := -33.0 # the own winch, from nothing wound to full
+const SKID_EVERY := 0.55 # seconds between the scrapes of a skid that goes on
+const SKID_SPEED := Tuning.GROUND_SPEED * 1.7 # somebody else this fast on their feet is sliding
 
 @export var is_local := true
 
@@ -116,6 +132,12 @@ var _due: Array[Dictionary] = [] # the opponent's reload steps and draw pieces s
 var _last_weapon := -1
 var _last_reload: bool
 var _aim_left: float
+var _duck: float # 0 to 1, how far your own engine has stepped back
+var _hooked: Array[Object] = [] # jetpack, climber and body whose signals are connected
+var _coasting: bool
+var _lightness := 1.0 # what missing fuel does to the own engine's note
+var _skid_left: float # until the next scrape of a skid
+var _winch: Node # made at the first winding
 var _tracking: bool
 var _alive := true
 var _clock: float # seconds of updates since the voices were built
@@ -203,6 +225,9 @@ func reset() -> void:
 		if voice != null:
 			voice.stop()
 	# The collapse is left to ring: a match can be reset while it sounds.
+	if _winch != null:
+		_winch.stop()
+	_skid_left = 0.0
 	if _respawn != null:
 		_respawn.stop()
 	if _hum != null:
@@ -227,16 +252,26 @@ func update(player: Player, delta: float) -> void:
 		_due.clear()
 		_last_weapon = -1
 		_claw_reach(player, true)
+		if _winch != null:
+			_winch.stop()
 		_braking = false
 		_knife_held = false
 		_drive_loops(false, false, delta)
 		return
 	_alive = true
+	_hook(player)
 	if _down:
 		_down = false
 		_rise()
+	_wind_winch(player)
 
 	var flying := player.rig == Player.Rig.JETPACK and player.mode == Player.Mode.FLY
+	# A coasting jetpack flies with its engine cut: silent, after the clack of the cut.
+	var coasting: bool = flying and _published(player.jetpack, &"coasting", false) == true
+	if coasting and not _coasting:
+		coast_cut()
+	_coasting = coasting
+	flying = flying and not coasting
 	var boosting := flying and _is_boosting(player)
 	var travel := player.global_position - _last_position
 	if not _tracking or player.rig != _last_rig or travel.length_squared() > 12.25:
@@ -270,6 +305,7 @@ func update(player: Player, delta: float) -> void:
 	# The brake is jetpack.gd's own: it is not read from the motion, which glides apart from it.
 	_braking = flying and player.is_local and _published(player.jetpack, &"braking", false) == true
 	_knife_held = is_local and player.carbine.weapon == Tuning.Weapon.KNIFE and not player.carbine.is_switching()
+	_lightness = player.jetpack.lightness() if is_local and player.jetpack.has_method(&"lightness") else 1.0
 	_drive_loops(flying, boosting, delta)
 	_claw_reach(player, false)
 	if not is_local:
@@ -304,9 +340,97 @@ func _hear_hands(player: Player, delta: float) -> void:
 			_start(entry.stream, entry.kind, 0.0, 1.0, Vector3.INF)
 
 
+## The movement techniques. The jetpack, the climber and the body announce them (see _hook); these play them.
+func coast_cut() -> void:
+	_technique(Cue.COAST)
+
+
+func skid(speed: float = Tuning.FLIGHT_SPEED) -> void:
+	_skid_left = SKID_EVERY
+	_technique(Cue.SKID, clampf(speed / Tuning.FLIGHT_SPEED, 0.3, 1.0))
+
+
+func brake_kick(pressure := 1.0) -> void:
+	_technique(Cue.KICK, clampf(pressure, 0.3, 1.0))
+
+
+func cable_release(load := 1.0) -> void:
+	_technique(Cue.CABLE_LET, clampf(load, 0.3, 1.0))
+
+
+func guard_spark(at: Vector3 = Vector3.INF) -> void:
+	_technique(Cue.SPARK, 1.0, at)
+
+
+func _technique(kind: Cue, strength := 1.0, at := Vector3.INF) -> void:
+	if _enabled and _alive:
+		_cue(kind, strength, at)
+
+
+# Signals of the movement library, which fire on the own machine only.
+func _hook(player: Player) -> void:
+	for source: Variant in [player.jetpack, player.wall_climber, player]:
+		if source == null or source in _hooked:
+			continue
+		_hooked.append(source)
+		var calls := {
+			&"steam_kicked": brake_kick,
+			&"late_burned": brake_kick,
+			&"skidded": skid,
+			&"slammed": func(_gained: float) -> void: _technique(Cue.KICK),
+			&"shot_pushed": func(_speed: float) -> void: _technique(Cue.KICK, 0.2),
+			&"piton_struck": func(point: Vector3, _normal: Vector3) -> void: _technique(Cue.PITON, 1.0, point),
+			&"piton_left": func(kicked: bool) -> void: _technique(Cue.KICK if kicked else Cue.RELEASE, 0.7),
+			&"plant_jumped": func(_speed: float) -> void: _technique(Cue.LEAP),
+			&"winch_released": cable_release,
+			&"cable_caught": func(_speed: float) -> void: _technique(Cue.CABLE_CATCH),
+			&"vaulted": func() -> void: _technique(Cue.DASH),
+			&"corner_whipped": func() -> void: _technique(Cue.DASH),
+			&"claw_guarded": _arm_struck.bind(player),
+		}
+		for name: StringName in calls:
+			if source.has_signal(name):
+				source.connect(name, calls[name])
+
+
+# A shot on a claw or an arm. player.gd has just rung it with the knife's sound, unless the own blade did it.
+func _arm_struck(at: Vector3, mine: bool, _amount: int, _total: int, _broken: bool, player: Player) -> void:
+	var guns: Node = player.carbine.audio
+	if guns == null or not guns.has_method(&"claw_clang"):
+		return
+	if mine or player.weapon != Tuning.Weapon.KNIFE:
+		guns.claw_clang(at)
+
+
+# The winch groans for as long as it is wound, higher the further.
+func _wind_winch(player: Player) -> void:
+	var load := 0.0
+	if is_local and player.rig == Player.Rig.CLIMBER and player.wall_climber.has_method(&"winch_load"):
+		load = player.wall_climber.winch_load()
+	if load <= 0.01:
+		if _winch != null and _winch.playing:
+			_winch.stop()
+		return
+	if _winch == null:
+		_winch = _voice(loop_stream(LOOP_FILES[7]), 4.0, 10.0)
+	_winch.volume_db = WINCH_DB + lerpf(-8.0, 2.0, load)
+	_winch.pitch_scale = lerpf(0.7, 1.45, load)
+	if not _winch.playing:
+		_winch.play()
+
+
+# Feet sliding on after a fast landing: the jetpack says so for the own body; another's speed does.
+func _sliding(player: Player) -> bool:
+	if player.rig != Player.Rig.JETPACK or player.mode != Player.Mode.GROUND:
+		return false
+	if player.is_local:
+		return _published(player.jetpack, &"skidding", false) == true
+	return Vector2(player.velocity.x, player.velocity.z).length() > SKID_SPEED
+
+
 func _collapse() -> void:
 	if _death == null:
-		_death = _voice(load(SOUND + (OWN_DEATH_FILE if is_local else DEATH_FILE) + ".wav"), 9.0, 90.0)
+		_death = _voice(load(SOUND + (OWN_DEATH_FILE if is_local else DEATH_FILE) + ".wav"), REMOTE_NEAR, 100.0)
 	_death.volume_db = OWN_DEATH_DB if is_local else DEATH_DB
 	_aim(_death, global_position)
 	_death.play()
@@ -364,10 +488,11 @@ func _cable(voices: Array, side: int, file: int, on: bool, tip: Vector3) -> void
 			voice.stop()
 		return
 	if voice == null:
-		voice = _voice(loop_stream(LOOP_FILES[file]), 8.0, 80.0)
+		voice = _voice(loop_stream(LOOP_FILES[file]), REMOTE_NEAR, CABLE_RANGE)
 		voices[side] = voice
 	voice.volume_db = CABLE_DB if is_local else CABLE_REMOTE_DB
 	if not is_local:
+		_heard(tip, CABLE_RANGE)
 		voice.global_position = tip
 		if not voice.playing:
 			_aim(voice, tip)
@@ -390,7 +515,11 @@ func _observe(player: Player, travel: Vector3, flying: bool, boosting: bool, del
 	var mode := player.mode
 	if flying:
 		if boosting and not _last_boost:
-			_cue(Cue.IGNITE)
+			# Another's kick shows only as the boost flag: it is heard as the kick.
+			if is_local:
+				_cue(Cue.IGNITE)
+			else:
+				_start(_streams[Cue.KICK], Cue.IGNITE, 0.0, 1.0, Vector3.INF)
 		elif _last_mode != Player.Mode.FLY:
 			_cue(Cue.START)
 	elif _last_flying:
@@ -398,7 +527,12 @@ func _observe(player: Player, travel: Vector3, flying: bool, boosting: bool, del
 	_fuel(player, boosting)
 
 	if mode == Player.Mode.GROUND:
-		if _last_mode == Player.Mode.GROUND:
+		if _sliding(player):
+			_skid_left -= delta
+			if _skid_left <= 0.0:
+				skid(Vector2(player.velocity.x, player.velocity.z).length())
+		elif _last_mode == Player.Mode.GROUND:
+			_skid_left = 0.0
 			_steps_on_ground(player, travel)
 		elif _fall_speed >= 3.0 and _landing_cooldown <= 0.0:
 			_land(player)
@@ -739,7 +873,9 @@ func _start(stream: AudioStream, kind: Cue, gain: float, pitch: float, at: Vecto
 	voice.volume_db = (LOCAL_GAINS[kind] if is_local else REMOTE_GAINS[kind]) + gain
 	voice.pitch_scale = pitch
 	if not is_local:
+		voice.unit_size = REMOTE_NEAR
 		voice.max_distance = RANGES[kind]
+		_heard(global_position if not at.is_finite() else at, RANGES[kind])
 		_aim(voice, global_position if not at.is_finite() else at)
 	voice.play()
 
@@ -747,9 +883,12 @@ func _start(stream: AudioStream, kind: Cue, gain: float, pitch: float, at: Vecto
 func _drive_loops(flying: bool, boosting: bool, delta: float) -> void:
 	# The engine sounds only while it thrusts, and follows the speed; a shift briefly starves it, and so does a brake.
 	var burn := BURN_DB if is_local else BURN_REMOTE_DB
-	_burn_gain = _fade(_burn, _burn_gain, flying, burn + lerpf(BURN_SLOW_DB, BURN_FAST_DB, _thrust) - 10.0 * _shift_duck
+	_duck = move_toward(_duck, 1.0 if is_local and Spatial.ducking() else 0.0, delta / 0.12)
+	if not is_local and flying:
+		_heard(global_position, ENGINE_RANGE * 0.6)
+	_burn_gain = _fade(_burn, _burn_gain, flying, burn + _burn_level(_thrust) - OWN_DUCK_DB * _duck - 10.0 * _shift_duck
 		- 4.0 * _brake_gain, delta, BURN_ATTACK, BURN_RELEASE)
-	_tune(_burn, lerpf(BURN_SLOW_PITCH, BURN_FAST_PITCH, _thrust) * (1.0 - BRAKE_SAG * _brake_gain))
+	_tune(_burn, lerpf(BURN_SLOW_PITCH, BURN_FAST_PITCH, _thrust) * (1.0 - BRAKE_SAG * _brake_gain) * _lightness)
 	var after := AFTERBURNER_DB if is_local else AFTERBURNER_REMOTE_DB
 	_afterburner_gain = _fade(_afterburner, _afterburner_gain, boosting, after + lerpf(-4.0, 2.0, _thrust), delta)
 	_tune(_afterburner, lerpf(1.0, 1.1, _thrust))
@@ -783,6 +922,18 @@ func _drive_loops(flying: bool, boosting: bool, delta: float) -> void:
 			_aim_left = AIM_EVERY
 
 
+# What speed adds to the engine's level.
+func _burn_level(speed: float) -> float:
+	return lerpf(BURN_SLOW_DB if is_local else BURN_REMOTE_SLOW_DB, BURN_FAST_DB, speed)
+
+
+# Somebody else is heard moving, if the listener is within `far` of it.
+func _heard(at: Vector3, far: float) -> void:
+	var camera := get_viewport().get_camera_3d()
+	if camera == null or camera.global_position.distance_to(at) < far:
+		Spatial.opponent_heard()
+
+
 func _fade(voice: Node, gain: float, play: bool, volume: float, delta: float, attack := ATTACK, release := RELEASE) -> float:
 	gain = move_toward(gain, float(play), delta / (attack if play else release))
 	if gain > 0.0:
@@ -814,9 +965,9 @@ func _build_voices() -> void:
 		_loads.append(load(SOUND + file + ".wav"))
 	for _index in range(VOICES):
 		_shots.append(_voice(null, 8.0, 20.0))
-	_burn = _voice(loop_stream(LOOP_FILES[0]), 10.0, 120.0)
+	_burn = _voice(loop_stream(LOOP_FILES[0]), REMOTE_NEAR, ENGINE_RANGE)
 	_afterburner = _voice(loop_stream(LOOP_FILES[1]), 12.0, 45.0)
-	_pull = _voice(loop_stream(LOOP_FILES[2]), 8.0, 60.0)
+	_pull = _voice(loop_stream(LOOP_FILES[2]), REMOTE_NEAR, PULL_RANGE)
 	_brake = _voice(loop_stream(LOOP_FILES[3]), 8.0, 35.0)
 	_enabled = true
 

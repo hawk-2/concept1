@@ -81,3 +81,83 @@ One 20-round run each: Hard jetpack against Easy (0.3) climber on neon 18-2 (an 
 The bot fires at the claw (38 bursts, 35 claw hits in the 160 rounds) but never broke one: a break takes eight rifle hits inside one short pull.
 
 `--duel-swap` trades rigs each round, `--duel-reels` keeps the climber on its long claw, `--duel-log` adds time, shots, hits and deaths by phase.
+
+## dawn-6 speeds, flights planned with the strafe bonus
+
+Climber 10% slower, jetpack up to 12.65 m/s sideways and 6.6 m/s on foot. The bot times its flights with `FLIGHT_STRAFE_BONUS` and `FLIGHT_STRAFE_RAMP` from the angle between its path and its view, and with nobody in sight it watches the likeliest place while it flies past. 40 rounds each, seed 31, one run at a time.
+
+| Measure | Concrete, Hard | Neon, Hard | Concrete, 0.5 | Neon, 0.5 |
+| --- | ---: | ---: | ---: | ---: |
+| Jetpack-climber-draw | 19-21-0 | 20-20-0 | 23-16-1 | 23-14-3 |
+| Flying | 48% | 48% | 37% | 34% |
+| Falling | 9% | 9% | 9% | 8% |
+| On a roof standing still / moving | 9% / 34% | 9% / 34% | 13% / 41% | 14% / 44% |
+| Standing still in the climber's clear line | 0.7% | 1.0% | 1.3% | 1.2% |
+| Tanks burnt a minute | 7.3 | 7.3 | 5.6 | 5.2 |
+| Longest stand still, jetpack / climber | 2.1 s / 1.9 s | 1.5 s / 1.5 s | 2.1 s / 1.5 s | 1.8 s / 1.7 s |
+
+A second Neon sample at Hard, seed 32, came out 18-22-0: 38-42 over 80 rounds, no clear lean, so nothing was tuned for that map. Most Hard jetpack deaths on Neon still come on the way down to a landing (12 of 20 in seed 31). No dry tanks; three falls in the 200 rounds ended on the street low on fuel.
+
+## Bots that hear, trace shots, flank, snipe and never stand still
+
+40 rounds each, seed 41, one run at a time, before dawn's fifteen movement techniques. "Before" is the last bot with rifles only; "after" picks rifle or sniper each life. Jetpack / climber throughout.
+
+| Measure | Concrete Hard before | after | Neon Hard before | after | Concrete Easy before | after | Neon Easy before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Wins, draws | 23 / 17, 0 | 19 / 21, 0 | 21 / 19, 0 | 18 / 22, 0 | 14 / 26, 0 | 17 / 23, 0 | 18 / 18, 4 | 27 / 12, 1 |
+| Mean round | 22.9 s | 18.6 s | 24.9 s | 20.4 s | 42.7 s | 52.4 s | 60.3 s | 58.4 s |
+| Damage a minute | 340 / 315 | 396 / 411 | 296 / 283 | 353 / 365 | 153 / 180 | 135 / 149 | 113 / 112 | 140 / 107 |
+| Jetpack shots moving, still | 905, 34 | 800, 4 | 764, 22 | 942, 7 | 1460, 96 | 2444, 18 | 1475, 96 | 2439, 11 |
+| Climber shots moving, still | 247, 561 | 816, 9 | 207, 480 | 840, 10 | 481, 807 | 2304, 13 | 569, 838 | 2135, 22 |
+| Longest stand still | 1.4 / 1.8 s | 0.52 / 0.65 s | 1.9 / 1.8 s | 0.55 / 0.70 s | 2.1 / 1.8 s | 0.55 / 0.73 s | 2.0 / 1.9 s | 0.62 / 0.68 s |
+
+| After only | Concrete Hard | Neon Hard | Concrete Easy | Neon Easy |
+| --- | ---: | ---: | ---: | ---: |
+| Jetpack found them by sight, tracer, shot, sound | 9, 0, 0, 34 | 9, 2, 0, 38 | 12, 0, 0, 39 | 17, 1, 1, 36 |
+| Climber found them by sight, tracer, shot, sound | 7, 4, 0, 33 | 8, 4, 0, 35 | 8, 7, 2, 42 | 13, 9, 0, 34 |
+| Jetpack flanks tried, landed | 13, 6 | 15, 5 | 30, 6 | 30, 6 |
+| Climber flanks tried, landed | 2, 2 | 0, 0 | 7, 1 | 4, 1 |
+| Jetpack time flying, falling, on roofs | 49.6, 17.9, 32.0% | 47.0, 15.0, 37.7% | 39.5, 17.6, 42.5% | 42.0, 18.1, 39.1% |
+| Climber time on walls, roofs, street | 46.1, 19.9, 26.2% | 52.5, 15.8, 22.5% | 44.9, 20.9, 27.6% | 51.4, 17.1, 23.9% |
+
+- New against old at Hard, 20 rounds each: the new climber beat the old jetpack 14-6 and 18-2; the new jetpack beat the old climber 14-5 and 12-7, with one draw each. The climber tried 32 flanks there and landed 11: bots that hear each other seldom look away.
+- Hard beat Easy in all 52 rounds, whichever rig it had.
+- A run fails if a living bot stays within a metre for any second (`still_watch.gd`). `film_test` makes the same check.
+- A bot costs about 72 µs a tick, up from 50. The first tick builds the street graph, 21-41 ms. The Concrete Hard run shared the machine with another test, so its timings are not used.
+- Not one of these has been played against by a person.
+
+## The bots learn the movement techniques
+
+On the movement of `3ac269e`, 40 rounds a run, one run at a time, picked weapons. Easy uses none on purpose, 0.45 and up a few, 0.7 and up all.
+
+| Run | Jetpack wins | Climber wins | Draws | Jetpack share | Mean round | Damage a minute |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Concrete Hard, seed 41 | 20 | 20 | 0 | 50.0% | 14.9 s | 491 / 467 |
+| Concrete Hard, seed 42 | 22 | 18 | 0 | 55.0% | 17.7 s | 411 / 391 |
+| Neon Hard, seed 41 | 25 | 15 | 0 | 62.5% | 18.9 s | 414 / 342 |
+| Neon Hard, seed 42 | 20 | 20 | 0 | 50.0% | 17.9 s | 427 / 417 |
+| Concrete Easy, seed 41 | 19 | 19 | 2 | 50.0% | 56.9 s | 129 / 133 |
+| Neon Easy, seed 41 | 24 | 14 | 2 | 63.2% | 60.9 s | 127 / 105 |
+
+Uses in the 40 Hard rounds of seed 41. "Fired" is the player's own signal; dead stick, dead-stick shot and claw guard have none, so those are the bot's tries.
+
+| Technique | Concrete | Neon |
+| --- | ---: | ---: |
+| Steam turn (of these, dodges when shot at) | 220 (24) | 254 (30) |
+| Dead stick | 41 | 18 |
+| Touch and go | 28 | 23 |
+| Slam skid | 28 | 26 |
+| Late burn | 5 | 3 |
+| Dead-stick shot | 3 | 2 |
+| Plant jump | 129 | 178 |
+| Lip vault | 71 | 83 |
+| Claw guard | 34 | 37 |
+| Hot corner | 13 | 21 |
+| Loaded winch | 5 | 10 |
+| Ratchet swing | 4 | 8 |
+
+- Steam turns, skids and slams also happen to Easy bots, as a result of how they fly, not by plan.
+- The piton is left out: it takes a weapon swap and a stab in the middle of a fight.
+- No bot stayed within a metre for a second in any run; the longest was 0.90 s, by an Easy jetpack. A claw on its way or biting is let off for half a second at most, a mantle for as long as it lasts.
+- Hard beat Easy in all 24 rounds on Neon, 12 with each rig.
+- Nobody has played against these bots.

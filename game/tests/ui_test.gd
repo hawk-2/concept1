@@ -4,6 +4,7 @@ extends Node
 const JETPACK := 0
 const CLIMBER := 1
 const MenuStyle := preload("res://ui/menu_style.gd")
+const FilmView := preload("res://film/film_view.gd")
 
 var _checks: int = 0
 var _fails: int = 0
@@ -298,7 +299,7 @@ func _test_main_menu() -> void:
 	var film: Button = _find(menu, box + "Buttons/FilmButton")
 	_on_screen(film, "film button")
 	film.pressed.emit()
-	check(films[0] == 1, "Film emits film_pressed")
+	_test_film_menu(menu.film_menu, films)
 	_test_choices(menu, box + "Buttons/")
 	_test_rig_row(menu, box + "Buttons/")
 
@@ -354,6 +355,25 @@ func _test_rig_row(menu: Node, path: String) -> void:
 	Settings.save()
 
 
+## Every view can be picked; each sets the film's view, shuts the panel and starts the film once.
+func _test_film_menu(film_menu: Control, films: Array) -> void:
+	check(film_menu.visible and films[0] == 0, "Film opens the choice of view and starts nothing yet")
+	var rows := {"Bot1Button": [FilmView.BOT_1, "Jetpack"], "Bot2Button": [FilmView.BOT_2, "Climber"],
+		"OverviewButton": [FilmView.OVERVIEW, "side"], "TopButton": [FilmView.TOP, "map"],
+		"DirectorButton": [FilmView.DIRECTOR, "Director"]}
+	for button_name: String in rows:
+		film_menu.open()
+		var button: Button = _find(film_menu, "Centre/Panel/Box/" + button_name)
+		_on_screen(button, button_name)
+		var before: int = films[0]
+		button.pressed.emit()
+		check(FilmView.chosen == rows[button_name][0] and button.text.contains(rows[button_name][1])
+			and films[0] == before + 1 and not film_menu.visible, "%s picks its view and starts the film" % button_name)
+	film_menu.open()
+	(film_menu.get_node("Centre/Panel/Box/BackButton") as Button).pressed.emit()
+	check(not film_menu.visible and films[0] == rows.size(), "Back starts nothing")
+
+
 func _test_pause_menu() -> void:
 	print("--- pause_menu ---")
 	var pause: Node = await _spawn("res://ui/pause_menu.tscn")
@@ -378,7 +398,11 @@ func _test_pause_menu() -> void:
 	var films: Array = [0]
 	pause.film_pressed.connect(func() -> void: films[0] += 1)
 	(_find(pause, "Columns/Panel/Box/FilmButton") as Button).pressed.emit()
-	check(films[0] == 1, "pause menu Film emits film_pressed")
+	check(pause.film_menu.visible and films[0] == 0, "pause menu Film asks what to watch first")
+	pause.get_viewport().push_input(_escape())
+	check(not pause.film_menu.visible and pause.is_paused(), "Esc shuts the choice and leaves the game paused")
+	(_find(pause, "Columns/Panel/Box/FilmButton") as Button).pressed.emit()
+	_test_film_menu(pause.film_menu, films)
 	_test_choices(pause, "Columns/Panel/Box/", ["Opponent/"])
 	var kept_opponent: int = Settings.practice_opponent
 	pause.set_paused(false)

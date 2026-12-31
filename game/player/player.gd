@@ -2,6 +2,9 @@ extends CharacterBody3D
 
 signal fire_requested(origin: Vector3, dir: Vector3)
 signal reload_started()
+## A claw or its arm stopped a shot, on either player; only the own player tells. mine: it was this player's claw.
+## total counts up to Tuning.CLAW_BREAK, where the arm breaks.
+signal claw_guarded(at: Vector3, mine: bool, amount: int, total: int, broken: bool)
 
 enum Rig { JETPACK, CLIMBER }
 enum Mode { GROUND, AIR, FLY, WALL, TRANSFER }
@@ -13,6 +16,7 @@ const PlayerCommand = preload("res://player/player_command.gd")
 const Carbine = preload("res://combat/carbine.gd")
 const Jetpack = preload("res://player/jetpack.gd")
 const CameraMotion = preload("res://player/camera_motion.gd")
+const ClawGuard = preload("res://combat/claw_guard.gd")
 const WallClimber = preload("res://player/wall_climber.gd")
 const Cyborg = preload("res://player/body/cyborg.gd") # loads no mesh by itself
 const Colors = preload("res://player/body/colors.gd")
@@ -21,6 +25,8 @@ const FLAG_CROUCH := 1 << 0
 const FLAG_ADS := 1 << 1
 const FLAG_BOOST := 1 << 2
 const FLAG_RELOAD := 1 << 3
+## Keys and buttons that must be pressed anew in a new life. WASD may stay down.
+const FRESH_ACTIONS: Array[StringName] = [&"fire", &"ads", &"jump", &"ascend", &"descend", &"crouch", &"grab"]
 ## A move this long inside one tick is a teleport and is drawn at once.
 const DRAW_SNAP := 2.0
 ## The highest lip walked up without a jump.
@@ -59,6 +65,7 @@ var wall_n: Vector3
 var wall_ctx: String
 var transfer_ready: float = 1.0 # the dash charge, 1 when ready
 var flight_ceiling: float = Tuning.FLIGHT_CEILING_DEFAULT # metres; the match sets it from the map
+var drift: Vector3 # level speed the mass keeps on its own, zero when the keys rule alone
 var arm_target: Vector3
 var arm_phase: int
 var pull_count: int
@@ -84,6 +91,7 @@ var _boost_trail: Node3D # shown while a remote body reports boost
 var _wall_cue: MeshInstance3D # shown while the body holds a wall, where it touches; draws nothing
 var figure: Cyborg # made when it is first seen
 var _back_arms: Node # climber_arms on the body; none where nothing is drawn
+var _claw_guard: ClawGuard # rings on struck arms, on the own player only
 var _motion := Cyborg.Motion.new()
 var _hurt_health := 0
 var _hit_way: Vector3
@@ -93,6 +101,7 @@ var _weapon_slot: int = WeaponSlot.PRIMARY
 var _last_weapon_slot := -1
 var _pending_weapon_slot := -1
 var _seq: int
+var _stale: int # bit by FRESH_ACTIONS: down since before this life
 var _has_remote_state: bool
 var _remote_position: Vector3
 var _remote_yaw: float
@@ -129,6 +138,8 @@ func _ready() -> void:
 	Net.health_changed.connect(_on_health)
 	Net.claw_hit.connect(_on_claw_hit)
 	add_to_group(&"fighters")
+	_claw_guard = ClawGuard.new()
+	add_child(_claw_guard)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -204,7 +215,7 @@ func view_position() -> Vector3:
 func view_look() -> Vector2:
 	if not _look_live() or _mouse_motion.is_zero_approx():
 		return Vector2(yaw, pitch)
-	var turn := _mouse_motion * Settings.look_scale(Input.is_action_pressed(&"ads"))
+	var turn := _mouse_motion * Settings.look_scale(_held(&"ads"))
 	return Vector2(wrapf(yaw - turn.x, -PI, PI), clampf(pitch - turn.y, -Tuning.PITCH_LIMIT, Tuning.PITCH_LIMIT))
 
 
@@ -252,6 +263,11 @@ func _place_view() -> void:
 	camera.basis = inverse * turned * Basis(Vector3.BACK, camera.roll)
 
 
+# Down, and pressed in this life.
+func _held(action: StringName) -> bool:
+	return Input.is_action_pressed(action) and (_stale == 0 or (_stale >> FRESH_ACTIONS.find(action)) & 1 == 0)
+
+
 # The scene owner samples input and calls step once per physics tick.
 func sample_command() -> PlayerCommand:
 	var cmd := PlayerCommand.new()
@@ -260,16 +276,20 @@ func sample_command() -> PlayerCommand:
 	cmd.yaw = yaw
 	cmd.pitch = pitch
 	cmd.primary = Settings.primary
+	if _stale != 0:
+		for i in FRESH_ACTIONS.size():
+			if not Input.is_action_pressed(FRESH_ACTIONS[i]) or Input.is_action_just_pressed(FRESH_ACTIONS[i]):
+				_stale &= ~(1 << i)
 	if _look_live():
 		cmd.move = Input.get_vector(&"move_left", &"move_right", &"move_forward", &"move_back")
-		cmd.jump = Input.is_action_pressed(&"jump")
-		cmd.ascend = Input.is_action_pressed(&"ascend")
-		cmd.descend = Input.is_action_pressed(&"descend")
-		cmd.crouch = Input.is_action_pressed(&"crouch") and (is_on_floor() or crouched)
-		cmd.fire = Input.is_action_pressed(&"fire")
-		cmd.ads = Input.is_action_pressed(&"ads")
+		cmd.jump = _held(&"jump")
+		cmd.ascend = _held(&"ascend")
+		cmd.descend = _held(&"descend")
+		cmd.crouch = _held(&"crouch") and (is_on_floor() or crouched)
+		cmd.fire = _held(&"fire")
+		cmd.ads = _held(&"ads")
 		cmd.jump_pressed = Input.is_action_just_pressed(&"jump")
-		cmd.grab = Input.is_action_pressed(&"grab")
+		cmd.grab = _held(&"grab")
 		cmd.grab_pressed = Input.is_action_just_pressed(&"grab")
 		cmd.reload_pressed = Input.is_action_just_pressed(&"reload")
 		cmd.weapon = _pending_weapon_slot
@@ -341,24 +361,58 @@ func _step_ground_air(cmd: PlayerCommand, delta: float) -> void:
 	var grounded := is_on_floor()
 	# Walking and air control share the top speed, which the held weapon scales.
 	var horizontal: Vector3
+	var jumps := cmd.jump_pressed
 	if rig == Rig.CLIMBER:
 		horizontal = wall_climber.foot_velocity(self, cmd, grounded, delta)
 	else:
 		horizontal = get_horizontal_move(cmd.move) * speed_scale() \
 			* (Tuning.GROUND_CROUCH_SPEED if crouched else Tuning.GROUND_SPEED)
+		if grounded:
+			horizontal = jetpack.ground_velocity(self, horizontal, delta)
+			jumps = jetpack.takes_hop(jumps) or jumps
+		else:
+			jetpack.leave_floor()
+			var level := Vector3(velocity.x, 0.0, velocity.z)
+			if drift.is_zero_approx() and level.length() > horizontal.length() + 0.1:
+				throw(level)
+			horizontal = coast(horizontal, delta)
 	velocity.x = horizontal.x
 	velocity.z = horizontal.z
-	if grounded and cmd.jump_pressed:
+	if grounded and jumps:
 		velocity.y = Tuning.JUMP_SPEED
 	else:
 		velocity.y -= Tuning.GRAVITY * delta
 	# A steep ramp drops as far as the body goes.
 	floor_snap_length = maxf(FOOT_SNAP, horizontal.length() * delta) if rig == Rig.CLIMBER else FOOT_SNAP
+	var sinking := -velocity.y
 	move_and_slide()
+	if rig == Rig.JETPACK and not grounded and is_on_floor():
+		jetpack.touch(self, cmd, sinking)
 	if grounded and velocity.y <= 0.0 and is_on_wall():
 		_step_up(horizontal)
 	floor_snap_length = 0.0
 	mode = Mode.GROUND if is_on_floor() else Mode.AIR
+
+
+## The body leaves whatever drove it with this velocity. Its level part is kept, up to THROW_SPEED.
+func throw(from: Vector3) -> void:
+	drift = Vector3(from.x, 0.0, from.z).limit_length(Tuning.THROW_SPEED)
+
+
+## Level velocity in the air for both rigs: the mass keeps its speed, which fades slowly towards what the keys
+## ask and is braked harder when they point against or across it.
+func coast(steer: Vector3, delta: float) -> Vector3:
+	if drift.is_zero_approx():
+		return steer
+	if is_on_wall() and drift.dot(get_wall_normal()) < 0.0:
+		drift = drift.slide(get_wall_normal())
+		drift.y = 0.0
+	var along := steer.is_zero_approx() or steer.normalized().dot(drift.normalized()) > 0.7
+	drift = drift.move_toward(steer, (Tuning.DRIFT_FADE if along else Tuning.DRIFT_BRAKE) * delta)
+	if drift.is_equal_approx(steer) or along and drift.length() <= steer.length():
+		drift = Vector3.ZERO
+		return steer
+	return drift
 
 
 # The held weapon scales every top speed (Tuning.WEAPONS "speed"), never an acceleration. The same
@@ -438,6 +492,7 @@ func respawn(xform: Transform3D, new_rig: int, primary := -1) -> void:
 	pitch = 0.0
 	_apply_look()
 	velocity = Vector3.ZERO
+	drift = Vector3.ZERO
 	rig = new_rig
 	mode = Mode.AIR
 	wall_n = Vector3.ZERO
@@ -447,6 +502,9 @@ func respawn(xform: Transform3D, new_rig: int, primary := -1) -> void:
 	arm_phase = ArmPhase.NONE
 	pull_count = 0
 	_mouse_motion = Vector2.ZERO
+	_stale = 0
+	for i in FRESH_ACTIONS.size():
+		_stale |= int(Input.is_action_pressed(FRESH_ACTIONS[i])) << i
 	_weapon_slot = WeaponSlot.PRIMARY
 	_last_weapon_slot = -1
 	_pending_weapon_slot = -1
@@ -461,6 +519,8 @@ func respawn(xform: Transform3D, new_rig: int, primary := -1) -> void:
 	_recoil_climb = 0.0
 	_forget_ticks()
 	set_alive(true)
+	if is_local:
+		_claw_guard.warm_up(xform.origin + Vector3.UP)
 	if figure != null:
 		figure.reset()
 	if _back_arms != null:
@@ -473,6 +533,7 @@ func set_alive(value: bool) -> void:
 	alive = value
 	if not alive:
 		velocity = Vector3.ZERO
+		drift = Vector3.ZERO
 		arm_target = Vector3.ZERO
 		arm_phase = ArmPhase.NONE
 		if is_node_ready():
@@ -550,6 +611,7 @@ func get_hud_state() -> Dictionary:
 		"reload_progress": carbine.reload_progress(),
 		"transfer_ready": transfer_ready, "speed": _get_speed(),
 		"long_ready": wall_climber.long_ready(), "reach_lock": wall_climber.reach_lock(),
+		"winch": wall_climber.winch_load(),
 	}
 
 
@@ -676,9 +738,32 @@ func _on_heavy_swing(slot: int) -> void:
 		figure.wind_up()
 
 
-func _on_claw_hit(victim: int, _shooter: int, _amount: int, _total: int, broken: bool, _at: Vector3) -> void:
+func _on_claw_hit(victim: int, shooter: int, amount: int, total: int, broken: bool, at: Vector3) -> void:
+	if is_local and alive:
+		_show_claw_guard(victim, shooter, broken, at)
+		claw_guarded.emit(at, victim == color_slot(), amount, total, broken)
 	if broken and is_local and alive and rig == Rig.CLIMBER and victim == color_slot():
 		wall_climber.break_reach(self)
+
+
+# Sparks, a ring and a clang where the arm was struck, whoever it belongs to.
+func _show_claw_guard(victim: int, shooter: int, broken: bool, at: Vector3) -> void:
+	if not at.is_finite():
+		return
+	var back := Vector3.ZERO
+	var along := Vector3.ZERO
+	for other in get_tree().get_nodes_in_group(&"fighters"):
+		if other.color_slot() == shooter:
+			back = other.get_eye_position() - at
+		if other.color_slot() == victim:
+			along = at - (other.global_position + Vector3.UP * Tuning.STAND_EYE)
+	if carbine.effects != null:
+		for _i in 2 if broken else 1:
+			carbine.effects.melee_impact(at, back)
+	_claw_guard.strike(at, along, broken)
+	# The own knife has already rung on it.
+	if carbine.audio != null and not (shooter == color_slot() and weapon == Tuning.Weapon.KNIFE):
+		carbine.audio.knife_hit(at, true)
 
 
 func _on_health(victim: int, hp: int) -> void:

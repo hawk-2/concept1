@@ -217,7 +217,8 @@ func step(player, cmd: PlayerCommand, delta: float) -> void:
 		if _knife_remaining <= 0.000001:
 			_knife_remaining = 0.0
 			if _knife_kind == Weapon.KNIFE_HEAVY:
-				# Already sent; only what is seen and heard here waits for the blade.
+				# Already sent; what is seen and heard here waits for the blade, and so does its hold in a wall.
+				player.jetpack.blade_landed(player, player.get_shot_origin(), _stab_aim)
 				_show_shot(player.get_shot_origin(), _stab_aim, player.get_rid(), _knife_kind)
 			else:
 				_resolve_shot(player, _knife_kind)
@@ -292,6 +293,7 @@ func _switch_to(target: int) -> void:
 
 func _fire(player) -> void:
 	_resolve_shot(player)
+	player.jetpack.take_kick(player, weapon, player.get_aim_direction())
 	view.kick(weapon)
 	player.camera.kick()
 	if audio:

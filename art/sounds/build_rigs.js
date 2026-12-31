@@ -41,17 +41,16 @@ render("feedback/hover", 2, (next) => {
 	};
 }, { loop: true, peak: -2, seed: 12 });
 
-// Afterburner loop: a hotter roar, pulsing at 11 Hz, over a growling combustion tone.
+// Kick loop: the same turbine forced, for as long as a kick lasts. Every component repeats over the two seconds.
 render("feedback/boost", 2, (next) => {
 	const white = cyclic_noise(2 * rate, next);
-	const rumble = cyclic(white, low(180)), roar = cyclic(white, band(760, 0.6)), heat = cyclic(white, band(2400, 0.5));
-	const pulse = t => 0.5 + 0.5 * Math.sin(tau * 22 * t);
-	return (t, i) => rumble[i] * (0.34 + 0.16 * pulse(t))
-		+ roar[i] * (0.24 - 0.06 * pulse(t))
-		+ heat[i] * 0.07
-		+ 0.2 * Math.tanh(2.5 * Math.sin(tau * 93 * t)) / Math.tanh(2.5) * (0.6 + 0.4 * pulse(t))
-		+ 0.14 * Math.sin(tau * 376 * t) + 0.07 * Math.sin(tau * 752 * t + 0.5) + 0.035 * Math.sin(tau * 1128 * t + 1.1)
-		+ 0.035 * Math.sin(tau * 1904 * t + 0.9 * Math.sin(tau * 2.5 * t));
+	const first = low(500), second = low(500);
+	const air = cyclic(white, x => second(first(x)));
+	return (t, i) => {
+		const chop = Math.sin(tau * 22 * t);
+		return growl(tau * 93 * t, 2.4) * (0.4 + 0.12 * chop) + 0.15 * Math.sin(tau * 376 * t + 0.5)
+			+ 0.12 * Math.sin(tau * 940 * t + 0.6 * Math.sin(tau * 3.5 * t)) + 0.05 * Math.sin(tau * 1880 * t + 1) + air[i] * 0.06;
+	};
 }, { loop: true, peak: -2, seed: 13 });
 
 // Cut-out: the valve thumps shut and the turbine's tones drop away, over with the loop's fade.

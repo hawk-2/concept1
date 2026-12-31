@@ -705,7 +705,7 @@ func _test_dash_catches() -> void:
 	side_wall.queue_free()
 
 	var launch_wall := _box("High dash wall", Vector3(-4, 4, 7), Vector3(8, 8, 6))
-	var low_wall := _box("Low dash catch", Vector3(1.9, 1, 13), Vector3(0.4, 2, 1.8))
+	var low_wall := _box("Low dash catch", Vector3(1.9, 1.7, 15.6), Vector3(0.4, 3.4, 6.0))
 	await _place(Vector3(0.7, 4, 5), 2)
 	await _grab(Vector3.LEFT)
 	cmd = _look(Vector3.RIGHT)
@@ -1468,8 +1468,9 @@ func _test_undersides() -> void:
 	_expect(_hanging() and _normal_changes == 1 and _step_most < PULL_STEP and _player.global_position.x < -19.0,
 		"Side face to under: S goes round the lip and on inward (x %.2f, %.2f m in a tick)" % [_player.global_position.x, _step_most])
 
-	# Space drops straight down.
+	# Space drops straight down once the body has come to rest. Sooner, it is thrown on.
 	await _rest(Vector3.LEFT)
+	await _hold(_look(Vector3.LEFT), 10)
 	at = _player.global_position
 	cmd = _look(Vector3.LEFT)
 	cmd.jump_pressed = true
@@ -1558,7 +1559,7 @@ func _test_under_dash() -> void:
 	await _under_dash(Vector3.LEFT, Vector2.UP, 14)
 	_expect(_on_wall(Vector3.RIGHT), "A dash into a wall takes the wall")
 	await _aim_grab(Vector3(-20, 0.04, 18), Vector3(-20, 5, 18))
-	await _under_dash(Vector3.RIGHT, Vector2.UP)
+	await _under_dash(Vector3.RIGHT, Vector2.UP, 19) # the hot corner is round it in 0.2 s
 	_expect(_on_wall(Vector3.RIGHT) and _player.global_position.x > -18.0, "A dash off the lip swings onto the deck's side")
 	await _aim_grab(Vector3(9, 0.04, 22), Vector3(9, 9, 22))
 	_box("Thin deck", Vector3(-22, 9.1, -26), Vector3(4, 0.2, 4))
@@ -2353,7 +2354,7 @@ func _test_long_reach_ends() -> void:
 				"a jump":
 					cmd.jump_pressed = i % 10 == 3
 				"keys, a crouch and a look away":
-					cmd = _keys(Vector3(-1, 0.5, 1), Vector2(1, 1))
+					cmd = _keys(Vector3(-1, 0.5, 1), Vector2(1, -1)) # S at the bite braces, see loaded_winch.gd
 					cmd.crouch = i % 20 < 10
 				"a second long press":
 					cmd.grab = i >= 10 and i < 40

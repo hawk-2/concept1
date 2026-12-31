@@ -6,6 +6,7 @@ signal film_pressed
 
 const MenuStyle := preload("res://ui/menu_style.gd")
 const HowToPlay := preload("res://ui/how_to_play.gd")
+const FilmMenu := preload("res://ui/film_menu.gd")
 
 const COL_TEXT := Color(1, 1, 1)
 
@@ -15,6 +16,7 @@ var film_button: Button
 var quit_button: Button
 var how_to_button: Button
 var how_to: HowToPlay
+var film_menu: FilmMenu
 var mouse_sens_slider: HBoxContainer
 var ads_sens_slider: HBoxContainer
 var rig_row: HBoxContainer
@@ -83,7 +85,7 @@ func _build() -> void:
 	MenuStyle.lock(MenuStyle.choice(box, "Opponent", MenuStyle.OPPONENT, Vector2(64, 40)))
 	film_button = MenuStyle.icon_button(box, "FilmButton", &"film", Vector2(0, 44))
 	film_button.add_theme_color_override("icon_normal_color", MenuStyle.STEEL)
-	film_button.pressed.connect(func() -> void: film_pressed.emit())
+	film_button.pressed.connect(func() -> void: film_menu.open())
 	how_to_button = _button(box, "HowToButton", "How to play", func() -> void: how_to.open())
 	leave_button = _button(box, "LeaveButton", "Leave", func() -> void: leave_pressed.emit())
 	quit_button = _button(box, "QuitButton", "Quit", func() -> void: get_tree().quit())
@@ -91,6 +93,9 @@ func _build() -> void:
 	how_to = HowToPlay.new()
 	add_child(how_to)
 	how_to.closed.connect(func() -> void: how_to_button.grab_focus())
+	film_menu = FilmMenu.new()
+	add_child(film_menu)
+	film_menu.picked.connect(func() -> void: film_pressed.emit())
 
 
 func _button(parent: Node, node_name: String, text: String, handler: Callable) -> Button:
@@ -119,6 +124,7 @@ func set_paused(value: bool) -> void:
 	paused = value
 	visible = value
 	how_to.visible = false
+	film_menu.close()
 	if value:
 		resume_button.grab_focus()
 

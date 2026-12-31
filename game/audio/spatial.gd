@@ -8,11 +8,20 @@ const BEHIND := &"Behind"
 const BELOW := &"Below"
 const ABOVE := &"Above"
 const BLOCKED := &"Blocked" # a building stands between
-const PANNING := 2.0 # the project halves every voice's pan; this gives the full width back
-const REAR := deg_to_rad(105.0) # further than this from straight ahead is behind
-const STEEP := deg_to_rad(30.0) # further than this from level is above or below
-const BLOCKED_DB := -7.0
+# The project halves every voice's pan and this gives it back: at 90 degrees one ear has it all. Above 2 Godot's
+# pan turns weak again, so this is the widest there is.
+const PANNING := 2.0
+# Godot's distance muffling also grows as a voice's gain falls: any more than this dulls quiet cues close by.
+const MUFFLE_DB := -6.0
+const MUFFLE_HZ := 8000.0
+const REAR := deg_to_rad(100.0) # further than this from straight ahead is behind
+const STEEP := deg_to_rad(25.0) # further than this from level is above or below
+const BLOCKED_DB := -4.0
 const SKIN := 0.6 # metres short of the source, so the wall it sits on does not hide it
+const HEARD_MSEC := 400 # your own engine and the ambience stay ducked this long after an opponent cue
+
+# Until when somebody else is being heard moving, in msec. move_audio.gd and gun_audio.gd duck under it.
+static var opponent_until_msec := 0
 
 
 static func ensure_buses() -> void:
@@ -22,14 +31,23 @@ static func ensure_buses() -> void:
 		_add_bus(BUS, &"Master", [limiter])
 	if AudioServer.get_bus_index(BEHIND) >= 0:
 		return
-	_add_bus(BEHIND, BUS, [_low_pass(2200.0)])
-	_add_bus(BELOW, BUS, [_low_pass(1100.0)])
+	# Steep filters, so that each is heard at once: behind is dull, below duller, above thin.
+	var rear := _low_pass(950.0)
+	rear.db = AudioEffectFilter.FILTER_24DB
+	_add_bus(BEHIND, BUS, [rear])
+	var under := _low_pass(520.0)
+	under.db = AudioEffectFilter.FILTER_18DB
+	var lift := AudioEffectAmplify.new()
+	lift.volume_db = 3.0
+	_add_bus(BELOW, BUS, [under, lift])
 	var thin := AudioEffectHighPassFilter.new()
-	thin.cutoff_hz = 450.0
-	_add_bus(ABOVE, BUS, [thin])
+	thin.cutoff_hz = 500.0
+	var made_up := AudioEffectAmplify.new()
+	made_up.volume_db = 7.0 # the thinning takes the weight of a step with it
+	_add_bus(ABOVE, BUS, [thin, made_up])
 	var quiet := AudioEffectAmplify.new()
 	quiet.volume_db = BLOCKED_DB
-	_add_bus(BLOCKED, BUS, [_low_pass(750.0), quiet])
+	_add_bus(BLOCKED, BUS, [_low_pass(900.0), quiet])
 
 
 static func voice(stream: AudioStream, volume_db: float, near: float, far: float, max_db := 0.0) -> AudioStreamPlayer3D:
@@ -41,9 +59,18 @@ static func voice(stream: AudioStream, volume_db: float, near: float, far: float
 	player.max_distance = far
 	player.max_db = max_db
 	player.panning_strength = PANNING
-	player.attenuation_filter_db = -12.0
+	player.attenuation_filter_db = MUFFLE_DB
+	player.attenuation_filter_cutoff_hz = MUFFLE_HZ
 	player.bus = BUS
 	return player
+
+
+static func opponent_heard() -> void:
+	opponent_until_msec = Time.get_ticks_msec() + HEARD_MSEC
+
+
+static func ducking() -> bool:
+	return Time.get_ticks_msec() < opponent_until_msec
 
 
 ## Puts the voice at the source and filters it by where that is for the listener.

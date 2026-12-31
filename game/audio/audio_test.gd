@@ -112,6 +112,9 @@ func _ready() -> void:
 	_check_remote_hands()
 	_check_claw_reach()
 	_check_life()
+	_check_loud()
+	_check_techniques()
+	_check_table()
 	await _check_menus()
 	await _check_occlusion()
 	print("%s audio_test: %d checks, %d failed" % ["PASS" if _failures == 0 else "FAIL", _checks, _failures])
@@ -679,6 +682,135 @@ func _check_life() -> void:
 		_tick(spy, player, 0.1)
 		_check(not spy._respawn.playing, "a reset without a death is silent")
 		_discard(spy, player)
+
+
+# The opponent cuts through: their step at 15 m is louder than your own, near and far differ, and yours steps back.
+func _check_loud() -> void:
+	var cue := MoveAudio.Cue
+	for kind: int in [cue.STEP, cue.THUD, cue.DASH, cue.CLAW, cue.CLAW_FIRE, cue.CLAW_LATCH]:
+		var levels: Array[float] = []
+		for d: float in [5.0, 15.0, 30.0]:
+			levels.append(Spatial.heard_db(MoveAudio.REMOTE_GAINS[kind], MoveAudio.REMOTE_NEAR, MoveAudio.RANGES[kind], 0.0, d))
+		# A voice in the middle plays 3 dB under a flat one.
+		_check(levels[1] - 3.0 > MoveAudio.LOCAL_GAINS[kind], "%s of theirs at 15 m is over yours: %s" % [cue.keys()[kind], levels])
+		_check(levels[0] > levels[1] + 7.0 and levels[1] > levels[2] + 7.0, "%s thins clearly with distance" % cue.keys()[kind])
+	# A voice from away in the middle plays 3 dB under a flat one of the same gain.
+	_check(Spatial.heard_db(MoveAudio.REMOTE_GAINS[cue.STEP], MoveAudio.REMOTE_NEAR, MoveAudio.RANGES[cue.STEP], 0.0, 30.0) - 3.0
+		> MoveAudio.LOCAL_GAINS[cue.STEP], "their step at 30 m is over yours")
+	var cruise := 0.71 # of the top speed
+	_check(Spatial.heard_db(MoveAudio.BURN_REMOTE_DB + lerpf(MoveAudio.BURN_REMOTE_SLOW_DB, MoveAudio.BURN_FAST_DB, cruise),
+		MoveAudio.REMOTE_NEAR, MoveAudio.ENGINE_RANGE, 0.0, 50.0) - 3.0 > MoveAudio.BURN_DB
+		+ lerpf(MoveAudio.BURN_SLOW_DB, MoveAudio.BURN_FAST_DB, cruise), "their engine at 50 m is over yours")
+	_check(MoveAudio.RANGES[cue.STEP] >= 35.0 and MoveAudio.ENGINE_RANGE >= 60.0 and MoveAudio.RANGES[cue.CLAW] >= 60.0
+		and MoveAudio.RANGES[cue.CLAW_FIRE] >= 60.0 and MoveAudio.PULL_RANGE >= 60.0, "ranges that match play")
+	var camera := _camera()
+	var own := Spy.new()
+	add_child(own)
+	own._build_voices()
+	var player := RigBody.make(self, true, Player.Rig.JETPACK)
+	player.mode = Player.Mode.FLY
+	Spatial.opponent_until_msec = 0
+	_tick(own, player, 1.0)
+	var alone: float = own._burn.volume_db
+	var far := Spy.new()
+	far.is_local = false
+	add_child(far)
+	far._build_voices()
+	far.global_position = Vector3(0, 0, -20)
+	far._cue(cue.DASH)
+	_check(Spatial.ducking(), "an opponent's cue in range is noticed")
+	_tick(own, player, 0.3)
+	_check(own._burn.volume_db < alone - 4.0, "your engine steps back under it")
+	Spatial.opponent_until_msec = 0
+	_tick(own, player, 0.3)
+	_check(is_equal_approx(own._burn.volume_db, alone), "and returns")
+	far.global_position = Vector3(0, 0, -500)
+	far._cue(cue.DASH)
+	_check(not Spatial.ducking(), "one out of range ducks nothing")
+	_discard(far, null)
+	_discard(own, player)
+	remove_child(camera)
+	camera.free()
+
+
+class Coasting extends "res://player/jetpack.gd":
+	var coasting: bool
+
+
+# Every signal the movement library really has is heard, and the states behind them.
+func _check_techniques() -> void:
+	var cue := MoveAudio.Cue
+	var spy := Spy.new()
+	add_child(spy)
+	spy._build_voices()
+	var player := RigBody.make(self, true, Player.Rig.JETPACK, Coasting)
+	var guns := GunSpy.new()
+	add_child(guns)
+	player.carbine.audio = guns
+	_tick(spy, player, 0.1)
+	var pack := player.jetpack
+	var climber := player.wall_climber
+	for entry: Array in [[pack, "steam_kicked", [1.0], cue.KICK], [pack, "late_burned", [0.5], cue.KICK], [pack, "skidded", [12.0], cue.SKID],
+			[pack, "slammed", [8.0], cue.KICK], [pack, "shot_pushed", [2.0], cue.KICK], [pack, "piton_struck", [Vector3.ONE, Vector3.UP], cue.PITON],
+			[pack, "piton_left", [false], cue.RELEASE], [climber, "plant_jumped", [9.0], cue.LEAP], [climber, "winch_released", [1.0], cue.CABLE_LET],
+			[climber, "cable_caught", [14.0], cue.CABLE_CATCH], [climber, "vaulted", [], cue.DASH], [climber, "corner_whipped", [], cue.DASH]]:
+		var before := spy.count(entry[3])
+		entry[0].callv("emit_signal", [entry[1]] + entry[2])
+		_check(spy.count(entry[3]) == before + 1, "%s is heard" % entry[1])
+	_check(player.has_signal(&"claw_guarded"), "the body announces a struck arm")
+	player.claw_guarded.emit(Vector3(1, 2, -3), true, 10, 10, false)
+	_check(guns.played == [guns._clang], "a shot on an arm clangs")
+	_placed(guns._clang, Vector3(1, 2, -3), "the clang")
+	player.mode = Player.Mode.FLY
+	_tick(spy, player, 0.5)
+	var full: float = spy._burn.pitch_scale
+	pack.fuel = 0.0
+	_tick(spy, player, 0.1)
+	_check(spy._burn.pitch_scale > full * 1.3, "the engine's note climbs as the tank empties")
+	(pack as Coasting).coasting = true
+	_tick(spy, player, 0.3)
+	_check(spy.count(cue.COAST) == 1 and not spy._burn.playing, "coasting clacks once and the engine is silent")
+	player.mode = Player.Mode.GROUND
+	player.velocity = Vector3(12, 0, 0)
+	pack.skidding = true
+	var scrapes := spy.count(cue.SKID)
+	var steps := spy.count(cue.STEP)
+	_tick(spy, player, 1.3)
+	_check(spy.count(cue.SKID) >= scrapes + 2 and spy.count(cue.STEP) == steps, "a long skid scrapes on, without footsteps")
+	climber._winch = Tuning.WINCH_FULL * 0.3
+	player.rig = Player.Rig.CLIMBER
+	_tick(spy, player, 0.1)
+	var low: float = spy._winch.pitch_scale
+	climber._winch = Tuning.WINCH_FULL
+	_tick(spy, player, 0.1)
+	_check(spy._winch.playing and spy._winch.pitch_scale > low + 0.3, "the winch groans higher as it winds")
+	climber._winch = 0.0
+	_tick(spy, player, 0.1)
+	_check(not spy._winch.playing, "and stops once let go")
+	_discard(spy, player)
+	remove_child(guns)
+	guns.free()
+	var far := Spy.new()
+	far.is_local = false
+	add_child(far)
+	far._build_voices()
+	var other := RigBody.make(self, false, Player.Rig.JETPACK)
+	other.mode = Player.Mode.GROUND
+	other.velocity = Vector3(12, 0, 0)
+	_tick(far, other, 0.3)
+	_check(far.count(cue.SKID) >= 1 and far.count(cue.STEP) == 0, "their skid is told by their speed")
+	_discard(far, other)
+
+
+# CUES.md gives bots the ranges: every cue's row is the number in the code.
+func _check_table() -> void:
+	var text := FileAccess.get_file_as_string("res://audio/CUES.md").replace("\r", "")
+	for index in range(MoveAudio.Cue.size()):
+		var row := "| %s | %d |" % [MoveAudio.Cue.keys()[index], int(MoveAudio.RANGES[index])]
+		_check(row in text, "CUES.md says " + row)
+	for row: String in ["| ENGINE (ENGINE_RANGE) | %d |" % int(MoveAudio.ENGINE_RANGE), "| PULL (PULL_RANGE) | %d |" % int(MoveAudio.PULL_RANGE),
+			"| CABLE, REEL (CABLE_RANGE) | %d |" % int(MoveAudio.CABLE_RANGE)]:
+		_check(row in text, "CUES.md says " + row)
 
 
 func _check_menus() -> void:
