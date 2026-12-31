@@ -9,7 +9,9 @@ const Carbine = preload("res://combat/carbine.gd")
 const Weapon = Tuning.Weapon
 const Assembly = preload("res://combat/weapons/assembly.gd")
 const Colors = preload("res://player/body/colors.gd")
+const SeeThrough = preload("res://tests/see_through.gd")
 const STEP := 1.0 / 120.0
+const WRIST_PIXELS := 30.0
 
 ## Stands in for gun_audio.gd and writes down every call.
 class ReloadAudio extends Node:
@@ -76,6 +78,7 @@ func _run() -> void:
 	await _test_knife()
 	await _test_audio()
 	_test_draws()
+	_test_see_through()
 	_test_grab()
 	print("Hands checks finished with %d failure(s)." % _failures)
 	get_tree().quit(0 if _failures == 0 else 1)
@@ -693,6 +696,30 @@ func _test_draws() -> void:
 	for i in 1000:
 		Assembly.fill(Weapon.SNIPER, 0.5, rows)
 	print("Posing the pieces costs %.1f us a frame, only during a draw" % ((Time.get_ticks_usec() - from) / 1000.0))
+
+
+# No wall shows through a hole in a weapon or a hand held at rest.
+func _test_see_through() -> void:
+	var eye := SeeThrough.new()
+	for kind: int in Assembly.TABLE:
+		var label: String = Tuning.WEAPONS[kind].name
+		var slot_asked := 1 if kind == Weapon.PISTOL else (2 if kind == Weapon.KNIFE else 0)
+		var primary: int = Weapon.SNIPER if kind == Weapon.SNIPER else Weapon.RIFLE
+		_select_weapon(slot_asked, primary)
+		_run_weapon(primary, 1.5)
+		eye.draw(_view, _player.camera)
+		# Openings such as the sight window are meant; round the wrists nothing may show.
+		var shown := 0
+		for hole: Array in eye.holes():
+			for arm: RifleView.Hand in [_view._left, _view._right]:
+				var at := _player.camera.global_transform.affine_inverse() * (_view.global_transform * arm.wrist.origin)
+				var pixel := Vector2(640, 360) + Vector2(at.x, -at.y) * 360.0 / (-at.z * tan(deg_to_rad(_player.camera.fov * 0.5)))
+				if Vector2((hole[1] as Rect2i).get_center()).distance_to(pixel) < WRIST_PIXELS:
+					print(label, " hole ", hole)
+					shown += 1
+		if "--pictures" in OS.get_cmdline_user_args():
+			eye.picture().save_png("res://../shots/see_through_%s.png" % label.to_lower())
+		_expect(shown == 0, "Nothing shows through the wrists with the %s at rest (%d holes)" % [label, shown])
 
 
 # The meshes name the pieces the table moves, and every piece is home by the end.
