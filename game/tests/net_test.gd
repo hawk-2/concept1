@@ -8,7 +8,8 @@ const Hits = preload("res://tests/net_hits.gd")
 const Tuning = preload("res://core/tuning.gd")
 const Arena = preload("res://arena/arena.gd")
 const ARENA := preload("res://arena/arena.tscn")
-const DUEL_MAP := "cyber"
+const Maps = preload("res://arena/maps/maps.gd")
+const DUEL_MAP := "neon"
 const HIGH_Y := 24.0
 
 # A server from before the version check: it admits at once and says nothing about versions.
@@ -139,6 +140,10 @@ func _run() -> void:
 	var versions_done := await _versions()
 	if not versions_done:
 		_check(false, "Version test reached all checkpoints")
+	_close_sessions()
+	var armour_done := await _armour()
+	if not armour_done:
+		_check(false, "Armour test reached all checkpoints")
 	_close_sessions()
 	_time_limit()
 	await _cyber_bounds()
@@ -418,6 +423,34 @@ func _versions() -> bool:
 	return true
 
 
+# The colour of each player's plates reaches the other, beside protocol 6 and not inside it.
+func _armour() -> bool:
+	var port := _spare_port()
+	_server_pid = Session._launch_server(port, false, ["--countdown=0.4"])
+	if not _check(_server_pid > 0 and await _await_port(port, true), "Start a server for the armour checks"):
+		return false
+	var url := "ws://127.0.0.1:%d" % port
+	var one := _client("WhiteClient")
+	one.net.armour = 1
+	var two := _client("PlainClient")
+	one.net.join(url)
+	_check(await _until(func() -> bool: return one.net.my_slot == 0), "The first player joins")
+	two.net.join(url)
+	_check(await _until(func() -> bool: return two.net.opponent_armour == 1) and one.net.opponent_armour == 0,
+		"Each player is told what the other wears, black until picked")
+	two.net.armour = 1
+	_check(await _until(func() -> bool: return one.net.opponent_armour == 1), "A change in the match reaches the other player")
+	two.net.leave()
+	var bot := _client("BotClient")
+	bot.net._contrary = true
+	bot.net.join(url)
+	_check(await _until(func() -> bool: return one.net.opponent_armour == 0 and bot.net.opponent_armour == 1),
+		"A newcomer replaces the last one's colour")
+	one.net.armour = 0
+	_check(await _until(func() -> bool: return one.net.opponent_armour == 1), "The practice bot wears what its opponent did not pick")
+	return true
+
+
 func _practice() -> bool:
 	var player := _client("PracticeClient")
 	player.net.practice(DUEL_MAP)
@@ -474,7 +507,7 @@ func _host() -> void:
 
 func _test_arena(map_name: String) -> Arena:
 	var arena := ARENA.instantiate() as Arena
-	arena.layout = load("res://arena/maps/%s_layout.gd" % map_name)
+	arena.layout = Maps.layout(map_name)
 	add_child(arena)
 	return arena
 
@@ -507,7 +540,7 @@ func _time_limit() -> void:
 
 func _cyber_bounds() -> void:
 	var server := Server.new()
-	server.configure({"map": "cyber", "countdown": "0"})
+	server.configure({"map": "concrete", "countdown": "0"})
 	add_child(server)
 	server.admit(11)
 	server.admit(12)
@@ -838,7 +871,7 @@ func _weapon_shots() -> void:
 
 func _armory() -> bool:
 	var port := _spare_port()
-	_server_pid = Session._launch_server(port, false, ["--countdown=0.2", "--map=testyard"])
+	_server_pid = Session._launch_server(port, false, ["--countdown=0.2", "--map=neon"])
 	if not _check(_server_pid > 0 and await _await_port(port, true), "Start a server with a map name"):
 		return false
 	var url := "ws://127.0.0.1:%d" % port
@@ -849,13 +882,13 @@ func _armory() -> bool:
 	a.net.join(url)
 	if not _check(await _until(func() -> bool: return a.net.my_slot == 0), "First weapon client joins"):
 		return false
-	_check(map_at_join == ["testyard"], "The map is known before the joined signal")
+	_check(map_at_join == ["neon"], "The map is known before the joined signal")
 	b.net.join(url)
 	if not _check(await _until(func() -> bool:
 			return a.net.match_state.phase == "playing" and b.net.match_state.phase == "playing"),
 			"Weapon clients start playing"):
 		return false
-	_check(a.net.match_state.map == "testyard" and b.net.match_state.map == "testyard",
+	_check(a.net.match_state.map == "neon" and b.net.match_state.map == "neon",
 		"The match state carries the map name")
 	await _delay(0.2)
 	_check(a.mags == {1: 5, 2: 12, 0: 30}, "A spawn reports every magazine")

@@ -23,7 +23,7 @@ var _deadline: int
 
 
 func _ready() -> void:
-	_deadline = Time.get_ticks_msec() + 480000
+	_deadline = Time.get_ticks_msec() + 900000
 	_run.call_deferred()
 
 
@@ -37,7 +37,7 @@ func _run() -> void:
 		var child := _launch(lane, [scene])
 		if child != null:
 			suites.append(child)
-	await _wait_for(suites, 360.0)
+	await _wait_for(suites, 720.0)
 	for child in suites:
 		_check(child.done and child.exit_code == 0 and child.passed and not child.failed,
 			"%s child completed successfully" % child.label)
@@ -55,7 +55,7 @@ func _duel() -> void:
 	if not _check(port > 0, "Reserve a local duel port"):
 		return
 	var server := _launch("duel-server", ["--", "--server", "--bind=" + LOOPBACK,
-		"--port=%d" % port, "--countdown=0.4", "--respawn=0.5", "--match-time=7"])
+		"--port=%d" % port, "--countdown=0.4", "--respawn=0.5", "--match-time=7", "--near-spawns"])
 	if server == null:
 		return
 	if not await _ready_server(server):

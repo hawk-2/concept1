@@ -63,7 +63,6 @@ const WALL_MANTLE_INSET := BODY_RADIUS + 0.08
 const WALL_CLEARANCE := 0.025
 const TRANSFER_REACH := 10.8
 const TRANSFER_SPEED := 18.0
-const TRANSFER_RECHARGE := 0.8
 # The arms move the body. A transfer runs in phases: the arms shoot out to the far wall, the claws
 # bite, the arms pull the body in, and it settles with a short heavy stop. The body stays where it
 # is until a claw holds. Climbing moves in pulls: each planted claw gives a surge that eases off.
@@ -86,6 +85,7 @@ const WALL_LAUNCH_DURATION := 0.23
 const WALL_DASH_SPEED := 18.0
 const WALL_DASH_DURATION := 0.45
 const WALL_DASH_OUTWARD_SPEED := 3.0
+const DASH_RECHARGE := 0.8 # from the start of a wall or underside dash to the next; the arms have none
 const WALL_DEPARTURE_GUARD := 0.30
 # How far the body's center may slide past a wall's edge to look around it.
 const WALL_PEEK := 0.5

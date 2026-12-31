@@ -421,10 +421,34 @@ func _test_dress() -> void:
 	_check(opponent._shell != null and opponent._shell.visible and opponent._shell.mesh != null, "An opponent has the outline")
 	_check(own._shell == null, "Your own body has none")
 	for body: Cyborg in [opponent, own]:
-		_check(body._skin_look.get_shader_parameter("armor_color") == Colors.SETS[body.slot]["armor_color"], "Slot %d wears its colours" % body.slot)
+		_check(body._skin_look.get_shader_parameter("armor_color") == Colors.of(body.slot, 0)["armor_color"]
+			and body._skin_look.get_shader_parameter("glow_color") == Colors.of(body.slot, 0)["glow_color"], "Slot %d wears black and its own lights" % body.slot)
+		body.dress(body.rig, body.slot, 1)
+		_check(body._skin_look.get_shader_parameter("armor_color") == Colors.FINISHES[1]["armor_color"]
+			and body._gun_look.get_shader_parameter("armor_color") == Colors.FINISHES[1]["armor_color"]
+			and body._skin_look.get_shader_parameter("glow_color") == Colors.of(body.slot, 0)["glow_color"], "Slot %d turns white and keeps its lights" % body.slot)
 	_check(opponent.meshes().size() <= 6, "At most six draws for body and outline")
 	opponent.free()
 	own.free()
+	var kept: String = Settings.armour
+	Settings.armour = "black"
+	var target := _body(0, 1)
+	target._opposite = true
+	_run(target, _motion(0), 0.1)
+	_check(target.armour == 1, "A body nobody dressed wears what the player did not pick")
+	Settings.armour = "white"
+	_run(target, _motion(0), 0.1)
+	_check(target.armour == 0, "and follows a new pick")
+	Settings.armour = kept
+	target.free()
+	var player := PLAYER.instantiate()
+	player.is_local = true
+	Settings.armour = "white"
+	_check(player.armour_id() == 1, "Your own player wears the saved pick")
+	player.is_local = false
+	_check(player.armour_id() == Net.opponent_armour, "The other player wears what their game sent")
+	Settings.armour = kept
+	player.free()
 
 
 # Box of the weapon and magazine vertices of a mesh, in the gun's own space.

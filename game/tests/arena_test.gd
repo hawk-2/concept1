@@ -4,12 +4,9 @@ extends Node
 
 const ARENA := preload("res://arena/arena.tscn")
 const ArenaScript := preload("res://arena/arena.gd")
-const RuinLayout := preload("res://arena/maps/ruin_layout.gd")
 const CyberLayout := preload("res://arena/maps/cyber_layout.gd")
 const Tuning := preload("res://core/tuning.gd")
-const RuinLook := preload("res://arena/looks/ruin/ruin_look.gd")
-const CyberLook := preload("res://arena/looks/cyber/cyber_look.gd")
-const RuinStructures := preload("res://arena/looks/ruin/facade/structures.gd")
+const Maps = preload("res://arena/maps/maps.gd")
 const CyberPlates := preload("res://arena/looks/cyber/plates.gd")
 const SPEED := 19.5
 const RADIUS := 0.35
@@ -21,16 +18,21 @@ const EYE_BANDS: Array[Vector2] = [Vector2(1.35, 1.85), Vector2(0.65, 0.95)]
 
 var _fails := 0
 var _arena: Node3D
+var _id := ""
 
 
 func _ready() -> void:
-	await _test_map("Ruin", RuinLayout)
-	await _test_map("Cyber", CyberLayout)
+	for id: String in Maps.IDS:
+		if Maps.resolve(id) == id:
+			await _test_map(id, Maps.layout(id))
+		else:
+			print("SKIP %s: its layout or look is not in this build" % id)
 	print("RESULT: %s (%d failed)" % ["PASS" if _fails == 0 else "FAIL", _fails])
 	get_tree().quit(1 if _fails > 0 else 0)
 
 
 func _test_map(label: String, layout: Script) -> void:
+	_id = label
 	print("ARENA ", label)
 	_arena = ARENA.instantiate()
 	_arena.layout = layout
@@ -51,8 +53,7 @@ func _test_map(label: String, layout: Script) -> void:
 	await _test_perch_lanes()
 	await _test_drop()
 	await _test_fast_bodies()
-	if layout == CyberLayout:
-		await _test_cyber_transfers()
+	await _test_cyber_transfers()
 	_test_eye_heights()
 	await _test_shot_boxes()
 	_arena.queue_free()
@@ -62,8 +63,7 @@ func _test_map(label: String, layout: Script) -> void:
 
 ## What stops a shot must be what is seen. Dresses the map, so it runs after the other checks.
 func _test_shot_boxes() -> void:
-	var cyber: bool = _arena.layout == CyberLayout
-	(CyberLook if cyber else RuinLook).new().apply(_arena)
+	Maps.dress(_arena, _id)
 	await get_tree().physics_frame
 
 	# Each prop, structure part and perch against its own drawing.
@@ -74,11 +74,7 @@ func _test_shot_boxes() -> void:
 		for c in range(1, layout.COLUMNS + 1):
 			parts.append_array(layout.parts_at(Vector2i(c, r)))
 	for part: Array in parts:
-		var painter: RefCounted = CyberPlates.new() if cyber else RuinStructures.new()
-		drawn_parts[part[0]] = (painter.build_boxes([part]) as Mesh).get_aabb()
-	for i: int in layout.ROOF_PROPS.size():
-		var visual := _arena.get_node("RuinLook/City/RoofProp%d" % i) as MeshInstance3D
-		drawn_parts["RoofProp%d" % i] = visual.transform * visual.mesh.get_aabb()
+		drawn_parts[part[0]] = (CyberPlates.new().build_boxes([part]) as Mesh).get_aabb()
 	var proud: Array[String] = []
 	for label: String in drawn_parts:
 		var body := _arena.get_node("Level/" + label) as StaticBody3D
@@ -317,7 +313,7 @@ func _spawn_cell(slot: int) -> Vector2i:
 	return Vector2i(roundi(at.x) + 3, roundi(at.z) + 3)
 
 
-## No point of one spawn's body sees the other's, and on the cyber map no straight
+## No point of one spawn's body sees the other's, and no straight
 ## flight joins them, at any height the jetpack can reach.
 func _test_center_blocks_sightline() -> void:
 	var seen: Array[String] = []
@@ -329,8 +325,6 @@ func _test_center_blocks_sightline() -> void:
 				seen.append("%.1f to %.1f" % [from, to])
 	_check("no line of sight between the spawns", seen.is_empty(), ", ".join(seen))
 	var layout: Script = _arena.layout
-	if layout != CyberLayout:
-		return
 	var open: Array[float] = []
 	var y := a.y + 0.9
 	while y <= layout.JET_CEILING:
@@ -563,14 +557,10 @@ func _test_perches() -> void:
 			bad.append("%s not built" % perch[0])
 	_check("every listed perch is solid, standable and under the jet ceiling",
 		bad.is_empty() and not names.is_empty(), "%d perches %s" % [names.size(), ", ".join(bad)])
-	if layout == CyberLayout:
-		return
-	_check("jet ceiling is under the arena ceiling", layout.JET_CEILING < layout.CEILING)
 
 
 ## From the street and from every landing spot there is another spot within REACH m of flight,
-## at several heights: from the street all three bands on the ruin and two in the city,
-## where cover matters more than perches; two from a spot.
+## at two heights: cover matters more than perches.
 func _test_landing_reach() -> void:
 	var layout: Script = _arena.layout
 	var spots: Array[Array] = []
@@ -583,7 +573,7 @@ func _test_landing_reach() -> void:
 	var street: Array[String] = []
 	var points := 0
 	var edge := int(layout.BOUND) - 1
-	var want := 2 if layout == CyberLayout else 3
+	var want := 2
 	for x in range(-edge, edge + 1, 2):
 		for z in range(-edge, edge + 1, 2):
 			var from := Vector3(x, 0.0, z)
@@ -700,7 +690,7 @@ func _test_cyber_transfers() -> void:
 	var body := _make_body(Vector3(_arena.layout.CELL * 0.5, 22.0, _arena.layout.CELL * 0.5))
 	await get_tree().physics_frame
 	await get_tree().physics_frame
-	for route: Array in CyberLayout.TRANSFERS:
+	for route: Array in _arena.layout.TRANSFERS:
 		var wall_a: Vector3 = route[0]
 		var wall_b: Vector3 = route[2]
 		var normal_a: Vector3 = route[1]
@@ -716,7 +706,7 @@ func _test_cyber_transfers() -> void:
 			and (target.position as Vector3).distance_to(wall_b) < 0.10
 			and (target.normal as Vector3).dot(normal_b) > 0.98
 		)
-		_check("Cyber transfer reaches the opposite wall at y = %.1f" % wall_a.y,
+		_check("City transfer reaches the opposite wall at y = %.1f" % wall_a.y,
 			reach <= Tuning.TRANSFER_REACH and clear and face_matches, "%.2f m" % reach)
 	body.queue_free()
 	_test_climbable_sizes()
@@ -737,7 +727,7 @@ func _test_climbable_sizes() -> void:
 
 ## A body walking up each ramp arrives on the block at its head.
 func _test_ramps() -> void:
-	for ramp: Array in CyberLayout.RAMPS:
+	for ramp: Array in _arena.layout.RAMPS:
 		for turn: float in [1.0, -1.0]:
 			var foot: Vector3 = ramp[2] * Vector3(turn, 1, turn)
 			var walker := _make_body(foot + Vector3(-turn * 1.0, 0.05, 0.0))

@@ -362,7 +362,7 @@ func _test_pause_menu() -> void:
 	var hard: Button = _find(pause, "Columns/Panel/Box/Opponent/Hard bot")
 	check(hard.button_pressed and hard.disabled and hard.is_visible_in_tree(),
 		"the opponent the main menu chose still shows on the locked row")
-	var next := (pause.get_node("Columns/Panel/Box/Loadout/Map/Cyberpunk city") as Button).find_next_valid_focus()
+	var next := (pause.get_node("Columns/Panel/Box/Loadout/Armour/White") as Button).find_next_valid_focus()
 	check(next == pause.get_node("Columns/Panel/Box/FilmButton"), "keyboard focus passes over the locked opponent row")
 	Settings.practice_opponent = kept_opponent
 	pause.set_paused(false)
@@ -528,7 +528,8 @@ func _test_pause_extras(pause: Node) -> void:
 func _test_choices(menu: Node, path: String, locked: Array = []) -> void:
 	var rows := {
 		"Loadout/Primary/": ["primary", {"Sniper": 1, "Rifle": 0}],
-		"Loadout/Map/": ["map", {"Cyberpunk city": "cyber", "Ruin": "ruin"}],
+		"Loadout/Map/": ["map", {"Neon": "neon", "Concrete": "concrete"}],
+		"Loadout/Armour/": ["armour", {"White": "white", "Black": "black"}],
 		"Opponent/": ["practice_opponent", {"Easy bot": 1, "Hard bot": 2, "Target": 0}],
 	}
 	for row: String in rows:
@@ -540,7 +541,10 @@ func _test_choices(menu: Node, path: String, locked: Array = []) -> void:
 		for button_name: String in rows[row][1]:
 			var button: Button = _find(menu, path + row + button_name)
 			_on_screen(button, button_name + " choice")
-			check(button.text.is_empty() and button.icon != null, button_name + " is an icon")
+			if property == "armour":
+				check(button.text == button_name, button_name + " is named on the button")
+			else:
+				check(button.text.is_empty() and button.icon != null, button_name + " is an icon")
 			check(not button.disabled and button.focus_mode == Control.FOCUS_ALL, button_name + " can be chosen here")
 			button.button_pressed = true
 			button.pressed.emit()

@@ -1,6 +1,6 @@
 extends Node
 ## Bot against bot over the real duel rules, with nothing drawn. Jetpack is slot 0, climber slot 1.
-## godot --headless --fixed-fps 60 --path game res://film/bot_duel.tscn -- --duel-map=ruin --duel-rounds=40 --duel-skill=0.5
+## godot --headless --fixed-fps 60 --path game res://film/bot_duel.tscn -- --duel-map=neon --duel-rounds=40 --duel-skill=0.5
 ## --duel-skill=a,b gives jetpack and climber their own. Also --duel-seed=N, --duel-log, --duel-sniper=jet|climb.
 
 const FightBot = preload("res://film/fight_bot.gd")
@@ -9,6 +9,7 @@ const Player = preload("res://player/player.gd")
 const PlayerCommand = preload("res://player/player_command.gd")
 const Tuning = preload("res://core/tuning.gd")
 const DuelServer = preload("res://server/duel_server.gd")
+const Maps = preload("res://arena/maps/maps.gd")
 const PLAYER := preload("res://player/player.tscn")
 const ARENA := preload("res://arena/arena.tscn")
 const PEERS: Array[int] = [1, 2]
@@ -18,7 +19,7 @@ const OPENING_SECONDS := 10
 const OPENING_ROUNDS := 20
 const ROUTE_RADIUS := 7.0
 
-var map := "cyber"
+var map := Maps.DEFAULT
 var rounds := 40
 var skills: Array[float] = [0.5, 0.5]
 var seed_number := 0
@@ -57,7 +58,7 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		var value := arg.get_slice("=", 1)
 		if arg.begins_with("--duel-map="):
-			map = value
+			map = Maps.id(value)
 		elif arg.begins_with("--duel-rounds="):
 			rounds = value.to_int()
 		elif arg.begins_with("--duel-skill="):
@@ -72,7 +73,7 @@ func _ready() -> void:
 	seed(11 + seed_number)
 	Engine.physics_jitter_fix = 0.0
 	Net.my_slot = -1
-	var layout: Script = load("res://arena/maps/%s_layout.gd" % map)
+	var layout := Maps.layout(map)
 	var arena := ARENA.instantiate()
 	arena.set("layout", layout)
 	add_child(arena)

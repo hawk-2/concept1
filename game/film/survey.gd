@@ -7,10 +7,11 @@ const PlayerCommand = preload("res://player/player_command.gd")
 const PLAYER := preload("res://player/player.tscn")
 const ARENA := preload("res://arena/arena.tscn")
 const Tuning = preload("res://core/tuning.gd")
+const Maps = preload("res://arena/maps/maps.gd")
 const DELTA := 1.0 / 60.0
 const SPACING := 2.0 # between starting places along a face
 
-var map := "ruin"
+var map := Maps.DEFAULT
 var _layout: Script
 var _player: Player
 var _frames := 0
@@ -24,8 +25,8 @@ var dashes := [0, 0] # tried, went nowhere
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--film-map="):
-			map = arg.get_slice("=", 1)
-	_layout = load("res://arena/maps/%s_layout.gd" % map)
+			map = Maps.id(arg.get_slice("=", 1))
+	_layout = Maps.layout(map)
 	var arena := ARENA.instantiate()
 	arena.set("layout", _layout)
 	add_child(arena)

@@ -3,11 +3,12 @@ extends Node
 
 const ARENA := preload("res://arena/arena.tscn")
 const PLAYER := preload("res://player/player.tscn")
-const Layout = preload("res://arena/looks/ruin/layout.gd")
-const Look = preload("res://arena/looks/ruin/ruin_look.gd")
+const Layout = preload("res://tests/city_faces.gd")
+const Maps = preload("res://arena/maps/maps.gd")
 const Solver = preload("res://player/climber_arms/arm_solver.gd")
 const Driver = preload("res://player/climber_arms/arm_driver.gd")
 const View = preload("res://player/climber_arms/arm_view.gd")
+const Colors = preload("res://player/body/colors.gd")
 const Tuning = preload("res://core/tuning.gd")
 const Rig = preload("res://player/climber_arms/arm_rig.gd")
 const Fade = preload("res://player/climber_arms/arm_fade.gd")
@@ -70,7 +71,7 @@ var _old := {} # failures of the hand-over-hand gait, by kind
 func _ready() -> void:
 	_arena = ARENA.instantiate()
 	add_child(_arena)
-	Look.new().apply(_arena)
+	Maps.dress(_arena, Maps.DEFAULT)
 	for face: Dictionary in Layout.faces():
 		_faces[Vector3i(face.cell.x, face.cell.y, face.side)] = face
 	_input.space = _arena.get_world_3d().direct_space_state
@@ -134,7 +135,7 @@ func _ready() -> void:
 func _check_floor() -> void:
 	var target := Vector3.ZERO
 	var hit := {}
-	for x in [0.0, 3.0, -3.0, 9.0, 12.0]:
+	for x in [10.0, 9.0, 11.0]:
 		_query.from = Vector3(x, 3.0, -19.25)
 		_query.to = Vector3(x, -2.0, -19.25)
 		hit = _input.space.intersect_ray(_query)
@@ -529,16 +530,9 @@ func _run_replay() -> void:
 		await get_tree().physics_frame
 
 
-# Buildings that face each other across a street, west one first. Not every plot has one.
+# Walls that face each other across a street, west one first.
 func _pairs() -> Array:
-	var pairs := []
-	for cell_y in range(1, 6):
-		for cell_x in range(1, 5):
-			var first := Vector3i(cell_x, cell_y, 1)
-			var second := Vector3i(cell_x + 1, cell_y, 3)
-			if _faces.has(first) and _faces.has(second):
-				pairs.append([_faces[first], _faces[second]])
-	return pairs
+	return Layout.pairs()
 
 
 func _run_crossing(first: Dictionary, second: Dictionary, dash: bool, catches: bool) -> void:
@@ -1372,8 +1366,8 @@ func _cyborg(parent: Node, scheme: int) -> Node3D:
 	var light := Image.load_from_file(concept.path_join("models/c4_climber_light.png"))
 	light.generate_mipmaps()
 	skin.set_shader_parameter("light_tex", ImageTexture.create_from_image(light))
-	for label: String in View.SCHEMES[scheme]:
-		skin.set_shader_parameter(label, View.SCHEMES[scheme][label])
+	for label: String in Colors.SETS[scheme]:
+		skin.set_shader_parameter(label, Colors.SETS[scheme][label])
 	for mesh: MeshInstance3D in body.find_children("*", "MeshInstance3D", true, false):
 		var spare := String(mesh.name).ends_with("_shell") or String(mesh.name).begins_with("Grip")
 		mesh.visible = not spare

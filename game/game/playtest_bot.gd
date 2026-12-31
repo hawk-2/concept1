@@ -20,6 +20,7 @@ var _moved: bool
 var _damage: bool
 var _hit: bool
 var _elimination: bool
+var _round_reset: bool
 var _ended: bool
 var _voted: bool
 var _finished: bool
@@ -62,8 +63,8 @@ func tick(delta: float, state: Dictionary) -> void:
 		Net.vote_rematch()
 	if _voted and state.match_id > _match_id and state.phase == "playing":
 		if (_life != _first_life and _current_rig == 1 - _initial_rig and _remote_moved
-				and _moved and _damage and _hit and _elimination and _ended):
-			_pass("duel bot %d saw spawn, movement relay, damage, elimination, match end, and swapped rig" % _slot)
+				and _moved and _damage and _hit and _elimination and _round_reset and _ended):
+			_pass("duel bot %d saw spawn, movement relay, damage, elimination, round reset, match end, and swapped rig" % _slot)
 		else:
 			_fail("rematch arrived without all duel checkpoints")
 
@@ -73,6 +74,7 @@ func on_spawn(player: Player, life_id: int) -> void:
 		_initial_rig = player.rig
 		_first_life = life_id
 		_match_id = Net.match_state.match_id
+	_round_reset = _round_reset or (_elimination and Net.match_state.match_id == _match_id)
 	_spawn_pos = player.global_position
 	_current_rig = player.rig
 	_life = life_id
@@ -97,37 +99,30 @@ func on_elimination() -> void:
 	_elimination = true
 
 
+# A duel starts the two in sight of each other (the server's --near-spawns); practice starts on the
+# spawn roof, in sight of the target. Either way: walk a few steps toward the other, stop and shoot.
 func drive(cmd: PlayerCommand, player: Player, opponent: Player, target: StaticBody3D) -> void:
 	if _finished:
 		return
-	_moved = _moved or player.global_position.distance_to(_spawn_pos) > 0.8
-	var goal_x := 3.2 if _practice else 6.0
-	var offset := goal_x - player.global_position.x
-	var movement := Vector3.RIGHT * clampf(offset * 8.0, -1.0, 1.0)
-	var aim := movement
+	var walked := player.global_position.distance_to(_spawn_pos)
+	_moved = _moved or walked > 0.8
 	var victim: CollisionObject3D = target if _practice else opponent
-	if is_instance_valid(victim):
-		var origin := player.get_eye_position()
-		aim = origin.direction_to(victim.global_position + Vector3.UP * 0.9)
-		var at_goal := absf(offset) < 0.23 and (_practice or player.is_on_floor())
-		var allowed := (not _hit) if _practice or _slot == 1 else _damage
-		if at_goal and allowed:
-			var ray := PhysicsRayQueryParameters3D.create(origin, origin + aim * Tuning.SHOT_RANGE,
-				Tuning.SHOT_MASK, [player.get_rid()])
-			var result := player.get_world_3d().direct_space_state.intersect_ray(ray)
-			cmd.fire = result.get("collider") == victim
-			if _practice and not cmd.fire and player.is_on_floor():
-				cmd.jump_pressed = true
-		if player.carbine.ammo <= 0:
-			cmd.reload_pressed = true
-	if not aim.is_zero_approx():
-		cmd.yaw = atan2(-aim.x, -aim.z)
-		cmd.pitch = asin(clampf(aim.y, -1.0, 1.0))
-	# A climber that walks off a roof grabs the wall, so jump to reach the street.
-	if not _practice and player.rig == Player.Rig.CLIMBER and player.is_on_floor() and player.global_position.y > 3.0 and offset < 2.6:
-		cmd.jump_pressed = true
-	var relative := movement.rotated(Vector3.UP, -cmd.yaw)
-	cmd.move = Vector2(relative.x, relative.z)
+	if not is_instance_valid(victim):
+		return
+	var origin := player.get_eye_position()
+	var aim := origin.direction_to(victim.global_position + Vector3.UP * 0.9)
+	cmd.yaw = atan2(-aim.x, -aim.z)
+	cmd.pitch = asin(clampf(aim.y, -1.0, 1.0))
+	if walked < 1.5:
+		cmd.move = Vector2(0.0, -1.0)
+	elif player.is_on_floor() and ((not _hit) if _practice or _slot == 1 else _damage):
+		var ray := PhysicsRayQueryParameters3D.create(origin, origin + aim * Tuning.SHOT_RANGE,
+			Tuning.SHOT_MASK, [player.get_rid()])
+		cmd.fire = player.get_world_3d().direct_space_state.intersect_ray(ray).get("collider") == victim
+		if _practice and not cmd.fire:
+			cmd.jump_pressed = true
+	if player.carbine.ammo <= 0:
+		cmd.reload_pressed = true
 
 
 func _pass(message: String) -> void:

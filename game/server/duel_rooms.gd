@@ -4,6 +4,7 @@ signal message(peer: int, event: String, args: Array)
 signal state_relay(peer: int, slot: int, match_id: int, life_id: int, state: Dictionary)
 
 const Server = preload("res://server/duel_server.gd")
+const Duel = preload("res://match/duel.gd")
 const MAX_ROOMS := 8
 const BUSY := "Servers are busy. Try again in a minute."
 const SLOT_ARRAYS := [&"scores", &"rigs", &"health", &"present", &"rematch_votes"]
@@ -18,7 +19,7 @@ var _mirrored: Dictionary[int, bool] = {}
 
 func configure(args: Dictionary) -> void:
 	_args = args.duplicate()
-	_args["map"] = "cyber"
+	_args["map"] = Duel.DEFAULT_MAP
 
 
 static func create_room(parent: Node, args: Dictionary) -> Server:

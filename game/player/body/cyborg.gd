@@ -24,11 +24,12 @@ const RIFLE_AIM := Vector3(-0.115, 0.035, -0.44)
 # The pistol is held out further in; the knife up in a guard, blade down. From the right shoulder.
 const PISTOL_HOLD := Vector3(-0.14, -0.05, -0.45)
 const PISTOL_AIM := Vector3(-0.17, 0.03, -0.46)
-const KNIFE_HOLD := Vector3(-0.05, 0.08, -0.42)
-const KNIFE_TURN := Vector3(-1.04, 0.91, 2.86)
+const KNIFE_HOLD := Vector3(0.13, -0.02, -0.38)
+const KNIFE_TURN := Vector3(-0.50, -1.38, -2.49)
 const RIFLE_UPRIGHT := Vector3(-0.12, -0.24, -0.30) # from the shoulder, turned with the chest: barrel up along a wall
 const MAG_CENTER := Vector3(0.0, -0.119, -0.058)
 const TILT_LIMIT := 0.62
+const CEILING_Y := -0.9 # a wall normal this far down is a ceiling
 
 # Player.Mode, by value: this file must not load the player.
 enum Mode { GROUND, AIR, FLY, WALL, TRANSFER }
@@ -57,6 +58,8 @@ class Motion:
 
 var rig := 0
 var slot := 0
+var armour := 0 # 0 black, 1 white plates
+var _opposite := false # nobody said: wear what this player did not pick
 var parts: Array[Transform3D] = []
 var alive := true
 var jet_state := Jet.REST
@@ -102,6 +105,12 @@ var _chest_yaw: float
 var hold := Vector2.ZERO # how far each back arm has gone over to its hold on the wall, set by back_arms.gd
 var _on_wall := 0.0
 var _wall_n := Vector3.BACK # the last wall held
+var hang := 0.0 # 1: slung under a ceiling by the back arms
+var _under_ceiling := false
+var _sway := Vector3.ZERO # the pendulum below the claws, as a lean in radians
+var _sway_speed := Vector3.ZERO
+var _last_velocity := Vector3.ZERO
+var _pulls := -1
 var _hips_round := false # past the angle where one leg goes by the other
 var _hips_skip := 0.0
 var _whirl := 0.0 # 1: turning too fast to step, the boots hang free under the arms
@@ -174,14 +183,17 @@ var _grip_mag := _hand(Grips.MAGAZINE_WRIST, -1.0)
 var _grip_rack := _hand(Grips.HANDLE_WRIST, -1.0)
 
 
-## A body for `kind` (0 heavy, 1 climber) in the colours of `player_slot`, or null where nothing is drawn.
-static func create(parent: Node, kind: int, player_slot: int, outlined: bool) -> Node:
+## A body for `kind` (0 heavy, 1 climber) with the lights of `player_slot` and `plates` for armour, or null
+## where nothing is drawn. Without `plates` (the practice target) it wears what the local player did not pick.
+static func create(parent: Node, kind: int, player_slot: int, outlined: bool, plates := -1) -> Node:
 	if not can_draw():
 		return null
 	var body := (load("res://player/body/cyborg.gd") as GDScript).new() as Node
 	body.name = "Cyborg"
 	body.rig = kind
 	body.slot = player_slot
+	body._opposite = plates < 0
+	body.armour = plates if plates >= 0 else 1 - Colors.armour_index(Settings.armour)
 	body._outlined = outlined
 	parent.add_child(body)
 	return body
@@ -225,7 +237,7 @@ func _ready() -> void:
 	_piece(_flames, "Flames", _flame_look, false)
 	_flames.mesh = fetch("flames.res")
 	_flames.hide()
-	dress(rig, slot)
+	dress(rig, slot, armour)
 
 
 func _piece(node: MeshInstance3D, label: String, look: ShaderMaterial, shadow: bool) -> void:
@@ -248,7 +260,7 @@ func _build_arms() -> void:
 	_arms_look = ShaderMaterial.new()
 	_arms_look.shader = fetch("body.gdshader")
 	_arms_look.set_shader_parameter(&"spill", 0.0)
-	Colors.paint(_arms_look, slot)
+	Colors.paint(_arms_look, slot, armour)
 	_piece(_arms, "BackArms", _arms_look, true)
 	_arms.mesh = fetch("arms.res")
 	_arms.custom_aabb = AABB(Vector3(-3.0, -2.0, -3.0), Vector3(6.0, 6.5, 6.0))
@@ -328,18 +340,19 @@ func _upload_arms(places: Array[Transform3D], origin: Vector3) -> void:
 		_arms_shell_look.set_shader_parameter(&"bones", _arm_rows)
 
 
-func dress(kind: int, player_slot: int) -> void:
+func dress(kind: int, player_slot: int, plates := 0) -> void:
 	rig = kind
 	slot = player_slot
+	armour = plates
 	var label := KINDS[rig]
 	_skin.mesh = fetch(label + ".res")
 	_skin_look.set_shader_parameter(&"light_tex", fetch(label + "_light.png"))
-	Colors.paint(_skin_look, slot)
-	Colors.paint(_gun_look, slot)
+	Colors.paint(_skin_look, slot, armour)
+	Colors.paint(_gun_look, slot, armour)
 	if _shell != null:
 		_outline_held()
 	if _arms != null:
-		Colors.paint(_arms_look, slot)
+		Colors.paint(_arms_look, slot, armour)
 		if rig != 1:
 			hide_arms()
 	_flame_look.set_shader_parameter(&"outer_color", Colors.SETS[slot]["flame_color"])
@@ -479,6 +492,8 @@ static func _lean(tilt: Vector3) -> Basis:
 
 
 func pose(m: Motion, delta: float) -> void:
+	if _opposite and armour == Colors.armour_index(Settings.armour):
+		dress(rig, slot, 1 - armour)
 	if not m.position.is_finite() or not m.velocity.is_finite():
 		return
 	if _fresh or m.position.distance_squared_to(_at) > 9.0:
@@ -507,7 +522,13 @@ func pose(m: Motion, delta: float) -> void:
 	var hip_turn := -0.28
 	var chest_turn := -0.46
 	var settle := 11.0
-	var walled := m.mode == Mode.WALL and m.wall.length_squared() > 0.5
+	var under := m.mode == Mode.WALL and m.wall.y < CEILING_Y
+	var walled := m.mode == Mode.WALL and not under and m.wall.length_squared() > 0.5
+	hang = move_toward(hang, 1.0 if under else 0.0, delta * 4.0)
+	_swing_under(under, delta)
+	if under != _under_ceiling:
+		_under_ceiling = under
+		_replant()
 	_on_wall = move_toward(_on_wall, 1.0 if walled else 0.0, delta * 7.0)
 	_aiming = lerpf(_aiming, 1.0 if m.ads and not m.reloading else 0.0, _weight(13.0, delta))
 	_crouch = lerpf(_crouch, 1.0 if m.crouched else 0.0, _weight(12.0, delta))
@@ -551,7 +572,15 @@ func pose(m: Motion, delta: float) -> void:
 			chest_turn = -0.40
 			settle = 8.5
 		Mode.WALL:
-			if walled:
+			if under:
+				# Slung below the claws: stretched out, the hips left behind by every pull.
+				hip = 0.95
+				tilt += flat * 0.035 + _sway
+				shift = surge * -0.006 - _sway * 0.30 - flat * 0.012
+				hip_turn = -0.10
+				chest_turn = -0.24
+				settle = 10.0
+			elif walled:
 				# Hips out over the braced legs. The chest leans in to the wall it faces, and with the
 				# back to it leans out, which leaves the arms their room.
 				hip = 0.86
@@ -628,6 +657,11 @@ func _start(m: Motion) -> void:
 	_hip_yaw = m.yaw - 0.28
 	_chest_yaw = m.yaw - 0.46
 	_on_wall = 0.0
+	hang = 1.0 if m.mode == Mode.WALL and m.wall.y < CEILING_Y else 0.0
+	_under_ceiling = hang > 0.0
+	_sway = Vector3.ZERO
+	_sway_speed = Vector3.ZERO
+	_last_velocity = m.velocity
 	_whirl = 0.0
 	_squat = 0.0
 	_squat_speed = 0.0
@@ -661,17 +695,62 @@ func _change_mode(m: Motion) -> void:
 	elif m.mode == Mode.WALL:
 		_squat_speed -= 1.6
 	if m.mode == Mode.GROUND or m.mode == Mode.WALL:
-		# Both boots reach for the new surface from wherever they are.
-		for i in 2:
-			planted[i] = false
-			_progress[i] = 0.0
-			_enter[i] = 0.0
-			_from[i] = _at + _ankle[i] + _boot[i] * Rig.BALL
-			_lift[i] = 0.0
-		_phase = 0.70
-		for i in 2:
-			_last_phase[i] = fposmod(_phase + (0.0 if i == 0 else 0.5), 1.0)
+		_replant()
 	_mode = m.mode
+
+
+# Both boots reach for the new surface from wherever they are.
+func _replant() -> void:
+	for i in 2:
+		planted[i] = false
+		_progress[i] = 0.0
+		_enter[i] = 0.0
+		_from[i] = _at + _ankle[i] + _boot[i] * Rig.BALL
+		_lift[i] = 0.0
+	_phase = 0.70
+	for i in 2:
+		_last_phase[i] = fposmod(_phase + (0.0 if i == 0 else 0.5), 1.0)
+
+
+# A loose pendulum, driven by the pulls' starts and stops, rolling to the side of the claw that just planted.
+func _swing_under(under: bool, delta: float) -> void:
+	var push := (_velocity - _last_velocity) / maxf(delta, 0.001)
+	_last_velocity = _velocity
+	if not under:
+		_sway = _sway.lerp(Vector3.ZERO, _weight(6.0, delta))
+		_sway_speed = Vector3.ZERO
+		_pulls = -1
+		return
+	push = Vector3(push.x, 0.0, push.z).limit_length(30.0)
+	var holder := get_parent()
+	var count: Variant = holder.get(&"pull_count") if holder != null else null
+	if count is int:
+		if _pulls >= 0 and count != _pulls:
+			_sway_speed += Basis(Vector3.UP, _hip_yaw).x * (0.55 if count & 1 else -0.55)
+		_pulls = count
+	var left := delta
+	while left > 0.0:
+		var h := minf(left, 0.012)
+		_sway_speed += (-38.0 * _sway - 4.0 * _sway_speed + push * 0.22) * h
+		_sway = (_sway + _sway_speed * h).limit_length(0.24)
+		left -= h
+
+
+# Under a ceiling the legs hang loose and trail, one knee a little ahead of the other.
+func _dangle(delta: float, hips: Basis) -> void:
+	_running = 0.0
+	var flat := Vector3(_velocity.x, 0.0, _velocity.z)
+	var trail := (flat * -0.055 - _sway * 0.9).limit_length(0.36)
+	for i in 2:
+		planted[i] = false
+		var goal := hips * (Vector3(-0.13, 0.16, 0.05) if i == 0 else Vector3(0.14, 0.22, 0.17)) + trail
+		goal.y += trail.length() * 0.35
+		_ankle[i] = _ankle[i].lerp(goal, _weight(9.0, delta))
+		var boot := hips * Basis(Vector3.UP, 0.10 if i == 0 else -0.16) * Basis(Vector3.RIGHT, -0.62 if i == 0 else -0.80)
+		_boot[i] = Basis(_boot[i].get_rotation_quaternion().slerp(boot.get_rotation_quaternion(), _weight(9.0, delta)))
+		_boot_yaw[i] = _hip_yaw
+		_heel[i] = 0.5
+		_lift[i] = 0.0
 
 
 func _springs(delta: float) -> void:
@@ -708,6 +787,8 @@ func _solve(m: Motion, moved: Vector3, delta: float, forward: Vector3, head_yaw:
 		_walk(m, moved, delta)
 	elif walled:
 		_climb(m, moved, delta)
+	elif _under_ceiling:
+		_dangle(delta, hips)
 	else:
 		_hang(m, delta, hips)
 	for i in 2:
@@ -740,7 +821,9 @@ func _solve(m: Motion, moved: Vector3, delta: float, forward: Vector3, head_yaw:
 
 ## A back arm's shoulder in the chest's space. It slides round the back as the chest turns on the wall.
 func ring(i: int) -> Vector3:
-	return ArmRig.ring(_chest_yaw, _wall_n, -1.0 if i == 0 else 1.0, hold[i])
+	var side := -1.0 if i == 0 else 1.0
+	var at := ArmRig.ring(_chest_yaw, _wall_n, side, hold[i])
+	return at.lerp(ArmRig.ring(_chest_yaw, Vector3.DOWN, side, hold[i]), hang) if hang > 0.0 else at
 
 
 func _mirror(at: Vector3, i: int) -> Vector3:
@@ -1106,7 +1189,8 @@ func _hold_rifle(m: Motion, delta: float, trunk: Transform3D, walled: bool) -> v
 	else:
 		_reload_time = -1.0
 	var busy := _reload_time >= 0.0 and _reload_time < RELOAD and not knife
-	var aim := Basis(Vector3.UP, m.yaw) * Basis(Vector3.RIGHT, m.pitch)
+	# Under a ceiling the barrel stops short of the deck.
+	var aim := Basis(Vector3.UP, m.yaw) * Basis(Vector3.RIGHT, minf(m.pitch, lerpf(1.6, 0.25, hang)))
 	var steep := 0.0
 	if _on_wall > 0.0 and walled:
 		# The barrel cannot go into the wall: it slides up along it instead.
@@ -1153,8 +1237,15 @@ func _hold_rifle(m: Motion, delta: float, trunk: Transform3D, walled: bool) -> v
 	var pull := gun * _grip_r.origin - shoulder_r
 	if pull.length() > MAX_ARM:
 		gun.origin -= pull.normalized() * (pull.length() - MAX_ARM)
-	parts[Rig.WEAPON] = gun
-	parts[Rig.MAGAZINE] = gun * _magazine(_reload_time) if busy else gun
+	# A weapon comes into the hands folded and runs out to its full length before the draw is over.
+	var drawn := gun
+	if _drawing < 1.0 and _drawing >= 0.5:
+		var u := smoothstep(0.5, 0.95, _drawing)
+		var size := Vector3(lerpf(0.55, 1.0, u), lerpf(0.55, 1.0, u), lerpf(0.22, 1.0, u))
+		var pivot := Vector3(0.0, 0.0, _grip_r.origin.z)
+		drawn = gun * Transform3D(Basis.from_scale(size), pivot - pivot * size)
+	parts[Rig.WEAPON] = drawn
+	parts[Rig.MAGAZINE] = drawn * _magazine(_reload_time) if busy else drawn
 
 	var heading := Basis(Vector3.UP, _chest_yaw + 0.4 * (1.0 - _on_wall))
 	var right := gun * _grip_r
@@ -1164,7 +1255,8 @@ func _hold_rifle(m: Motion, delta: float, trunk: Transform3D, walled: bool) -> v
 		var bolt := _grip_r
 		bolt.origin += Vector3(0.045, 0.075, 0.035 + 0.09 * _pulse(t - 0.25, 0.22, 0.5))
 		right = right.interpolate_with(gun * bolt, smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(0.75, 1.0, t)))
-	_arm(1, shoulder_r, right, heading * Vector3(0.80, -0.80, 0.35), trunk.basis)
+	# The knife's elbow hangs low, clear of the blade that leaves the fist to that side.
+	_arm(1, shoulder_r, right, heading * (Vector3(-0.05, -1.0, 0.2) if knife else Vector3(0.80, -0.80, 0.35)), trunk.basis)
 	var left := gun * support
 	if knife or stowed > 0.001:
 		# The free hand guards the chest.

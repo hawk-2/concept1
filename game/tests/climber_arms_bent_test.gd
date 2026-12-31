@@ -25,7 +25,7 @@ var _elbows := 0
 func _ready() -> void:
 	_arena = ARENA.instantiate()
 	add_child(_arena)
-	Look.new().apply(_arena)
+	Maps.dress(_arena, Maps.DEFAULT)
 	for face: Dictionary in Layout.faces():
 		_faces[Vector3i(face.cell.x, face.cell.y, face.side)] = face
 	_input.space = _arena.get_world_3d().direct_space_state
@@ -294,33 +294,30 @@ func _run_wall(spot: Array) -> void:
 
 func _run_jumps() -> void:
 	_edge_spot = false
-	for cell_y in range(1, 6):
-		for cell_x in range(1, 5):
-			if not (_faces.has(Vector3i(cell_x, cell_y, 1)) and _faces.has(Vector3i(cell_x + 1, cell_y, 3))):
-				continue # not every plot has a building
-			var first: Dictionary = _faces[Vector3i(cell_x, cell_y, 1)]
-			var second: Dictionary = _faces[Vector3i(cell_x + 1, cell_y, 3)]
-			_input.screen.enabled = false
-			_arms_driver.reset()
-			_arms_driver._view.show()
-			_figure.reset()
-			var ends := _wall_jump_setup(first, second, 2.65)
-			var steps := ceili(ends[0].distance_to(ends[1]) / (Tuning.TRANSFER_SPEED * DT))
-			for k in steps + 30:
-				var arrived := k >= steps - 1
-				_input.attached = arrived
-				_input.transfer = not arrived
-				if arrived:
-					_input.normal = Vector3.LEFT
-				_input.velocity = Vector3.ZERO if arrived else (ends[1] - ends[0]).normalized() * Tuning.TRANSFER_SPEED
-				_input.feet = ends[0].move_toward(ends[1], Tuning.TRANSFER_SPEED * DT * (k + 1))
-				_owner_eye(ends[1] - ends[0], 0.0, false)
-				var way := ends[1] - ends[0]
-				var yaw := atan2(-way.x, -way.z)
-				_input.body_basis = Basis(Vector3.UP, yaw)
-				_tick()
-				_hang(yaw)
-				_measure("jumps", true, k % 3 == 0)
+	for pair: Array in Layout.pairs():
+		var first: Dictionary = pair[0]
+		var second: Dictionary = pair[1]
+		_input.screen.enabled = false
+		_arms_driver.reset()
+		_arms_driver._view.show()
+		_figure.reset()
+		var ends := _wall_jump_setup(first, second, 2.65)
+		var steps := ceili(ends[0].distance_to(ends[1]) / (Tuning.TRANSFER_SPEED * DT))
+		for k in steps + 30:
+			var arrived := k >= steps - 1
+			_input.attached = arrived
+			_input.transfer = not arrived
+			if arrived:
+				_input.normal = Vector3.LEFT
+			_input.velocity = Vector3.ZERO if arrived else (ends[1] - ends[0]).normalized() * Tuning.TRANSFER_SPEED
+			_input.feet = ends[0].move_toward(ends[1], Tuning.TRANSFER_SPEED * DT * (k + 1))
+			_owner_eye(ends[1] - ends[0], 0.0, false)
+			var way := ends[1] - ends[0]
+			var yaw := atan2(-way.x, -way.z)
+			_input.body_basis = Basis(Vector3.UP, yaw)
+			_tick()
+			_hang(yaw)
+			_measure("jumps", true, k % 3 == 0)
 
 
 func _run_dash() -> void:
@@ -464,34 +461,31 @@ func _climbs() -> void:
 						_look(face.normal, 0)
 					_go(ahead, along * 18.0 if flying else Vector3.ZERO)
 					_reach_row(rows, "dash and catch", group)
-		for cell_x in range(1, 5):
-			for cell_y in range(1, 6, 2):
-				if not (_faces.has(Vector3i(cell_x, cell_y, 1)) and _faces.has(Vector3i(cell_x + 1, cell_y, 3))):
-					continue # not every plot has a building
-				var first: Dictionary = _faces[Vector3i(cell_x, cell_y, 1)]
-				var second: Dictionary = _faces[Vector3i(cell_x + 1, cell_y, 3)]
-				_input.screen.enabled = false
-				_arms_driver.reset()
-				_arms_driver._view.show()
-				_figure.reset()
-				var ends := _wall_jump_setup(first, second, 2.65)
-				var steps := ceili(ends[0].distance_to(ends[1]) / (Tuning.TRANSFER_SPEED * DT))
-				for k in steps + 30:
-					var arrived := k >= steps - 1
-					_input.attached = arrived
-					_input.transfer = not arrived
-					if arrived:
-						_input.normal = Vector3.LEFT
-					var way := ends[1] - ends[0]
-					_input.velocity = Vector3.ZERO if arrived else way.normalized() * Tuning.TRANSFER_SPEED
-					_input.feet = ends[0].move_toward(ends[1], Tuning.TRANSFER_SPEED * DT * (k + 1))
-					if group == 1:
-						_owner_eye(way, 0.0, false)
-					_input.body_basis = Basis(Vector3.UP, atan2(-way.x, -way.z))
-					_tick()
-					_hang(atan2(-way.x, -way.z))
-					if arrived:
-						_reach_row(rows, "jump landing", group)
+		for pair: Array in Layout.pairs():
+			var first: Dictionary = pair[0]
+			var second: Dictionary = pair[1]
+			_input.screen.enabled = false
+			_arms_driver.reset()
+			_arms_driver._view.show()
+			_figure.reset()
+			var ends := _wall_jump_setup(first, second, 2.65)
+			var steps := ceili(ends[0].distance_to(ends[1]) / (Tuning.TRANSFER_SPEED * DT))
+			for k in steps + 30:
+				var arrived := k >= steps - 1
+				_input.attached = arrived
+				_input.transfer = not arrived
+				if arrived:
+					_input.normal = Vector3.LEFT
+				var way := ends[1] - ends[0]
+				_input.velocity = Vector3.ZERO if arrived else way.normalized() * Tuning.TRANSFER_SPEED
+				_input.feet = ends[0].move_toward(ends[1], Tuning.TRANSFER_SPEED * DT * (k + 1))
+				if group == 1:
+					_owner_eye(way, 0.0, false)
+				_input.body_basis = Basis(Vector3.UP, atan2(-way.x, -way.z))
+				_tick()
+				_hang(atan2(-way.x, -way.z))
+				if arrived:
+					_reach_row(rows, "jump landing", group)
 	for label: String in rows:
 		var row: Dictionary = rows[label]
 		var all: Array = row.reach

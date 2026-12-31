@@ -118,6 +118,14 @@ func _test_dress() -> void:
 	_expect(_view._right.shown.mesh == RifleView.ARMS[0][0], "A rig change without a respawn changes the arms too")
 	_expect(_view._dropped_look.get_shader_parameter(&"near_clip") == 1.0, "The dropped magazine keeps its true depth")
 	_player.slot = -1
+	var kept: String = Settings.armour
+	for pick: String in ["white", "black"]:
+		Settings.armour = pick
+		_tick(STEP)
+		var plates: Color = Colors.FINISHES[Colors.armour_index(pick)]["armor_color"]
+		_expect(_view._arm_look.get_shader_parameter(&"armor_color") == plates
+			and _view._rifle_look.get_shader_parameter(&"armor_color") == plates, "The first-person arms follow the %s pick" % pick)
+	Settings.armour = kept
 	_player.respawn(Transform3D.IDENTITY, Player.Rig.JETPACK)
 
 

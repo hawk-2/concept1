@@ -13,6 +13,8 @@ const COL_TEXT := Color(1, 1, 1)
 const COL_DIM := Color(0.8, 0.8, 0.8)
 const COL_ACCENT := Color(0.45, 0.85, 1.0)
 
+const Maps = preload("res://arena/maps/maps.gd")
+
 ## Key, Jetpack, Climber.
 const CONTROL_ROWS := [
 	["W A S D", "Fly", "Climb where you look"],
@@ -26,9 +28,10 @@ const CONTROL_ROWS := [
 	["F1 F2", "Practice rig", "Practice rig"],
 ]
 
-## Settings property, then one [value, node name, icon] for each choice.
+## Settings property, then one [value, node name, icon] for each choice; no icon writes the name.
 const PRIMARY := ["primary", [[0, "Rifle", &"rifle"], [1, "Sniper", &"sniper"]]]
-const MAP := ["map", [["ruin", "Ruin", &"ruin"], ["cyber", "Cyberpunk city", &"cyber"]]]
+const MAP := ["map", [[Maps.IDS[0], "Concrete", &"concrete"], [Maps.IDS[1], "Neon", &"grid"]]]
+const ARMOUR := ["armour", [["black", "Black", &""], ["white", "White", &""]]]
 const OPPONENT := ["practice_opponent", [[0, "Target", &"target"], [1, "Easy bot", &"bot_easy"], [2, "Hard bot", &"bot_hard"]]]
 
 static var _theme: Theme
@@ -83,7 +86,10 @@ static func icon_button(parent: Node, node_name: String, icon: StringName, size:
 	button.name = node_name
 	button.tooltip_text = node_name
 	button.accessibility_name = node_name
-	button.icon = Icons.texture(icon)
+	if icon.is_empty():
+		button.text = node_name
+	else:
+		button.icon = Icons.texture(icon)
 	button.expand_icon = true
 	button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	button.custom_minimum_size = size
@@ -151,7 +157,7 @@ static func _shade(button: Button, lit: bool) -> void:
 		button.remove_theme_color_override("icon_disabled_color")
 
 
-## Primary weapon on the left, arena on the right.
+## Primary weapon on the left, arena in the middle, armour colour on the right.
 static func loadout(parent: Node, size: Vector2) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.name = "Loadout"
@@ -160,6 +166,7 @@ static func loadout(parent: Node, size: Vector2) -> HBoxContainer:
 	parent.add_child(row)
 	choice(row, "Primary", PRIMARY, size)
 	choice(row, "Map", MAP, size)
+	choice(row, "Armour", ARMOUR, size)
 	return row
 
 

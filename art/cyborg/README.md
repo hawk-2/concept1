@@ -25,7 +25,7 @@ commands above (`export.py -- heavy plated`, `make_bodies.gd -- plated`, and
 | `models/c4_<kind>_light.png` | R occlusion, G glow falling on the plates |
 | `models/c4_<kind>_hand.glb` | first-person sources: `R/LPalm`, `R/LForearm`, `R/LIndex1..3`, `Middle`, `Ring`, `Little`, `Thumb` |
 
-In the game: `body_rig.gd` parts and joints, `cyborg.gd` posing, `colors.gd` the two colour sets, `back_arms.gd` the climber's arms on the body, `body_preview.tscn` and `body_match.tscn` pictures and cost.
+In the game: `body_rig.gd` parts and joints, `cyborg.gd` posing, `colors.gd` lights and finishes, `back_arms.gd` the climber's arms on the body, `body_preview.tscn` and `body_match.tscn` pictures and cost.
 `own_shadow.gd` is the local player's shadows-only copy of the body; `back_arms.gd` attaches it and hangs its back arms.
 
 Rest pose: feet at the origin, facing -Z, symmetric. Every limb runs along its own -Y with its front at -Z.
@@ -37,19 +37,10 @@ Vertex colour: R glow, G finish code (1 armour, 0.8 second plate, 0.6 accent, 0.
 
 ## Material values to reuse
 
-One shader (`game/player/body/body.gdshader`); the values live in `game/player/body/colors.gd` (all `source_color`), per player.
-
-| | Black and red | White and blue |
-| --- | --- | --- |
-| Armour | 0.055, 0.056, 0.064; metal 0.35, rough 0.42 | 0.50, 0.515, 0.55; metal 0.15, rough 0.42 |
-| Second plate | 0.026, 0.0265, 0.031; rough 0.46 | 0.20, 0.215, 0.25; rough 0.44 |
-| Accent | 0.24, 0.002, 0.004 | 0, 0.115, 0.30 |
-| Edge | 0.50, 0.52, 0.58 | 0.86, 0.88, 0.92; gain 0.8 |
-| Engraved line | 0.15, 0.155, 0.17 | 0.012, 0.013, 0.017 |
-| Mechanics | 0.016, 0.016, 0.018 | 0.022, 0.024, 0.030 |
-| Steel | 0.24, 0.25, 0.27 | 0.26, 0.28, 0.32 |
-| Glow | 1, 0.03, 0.015; energy 2.6 | 0.004, 0.11, 1.0; energy 2.4 |
-| Clear coat, rim | 0.30, 0.10 | 0.25, 0 |
+`game/player/body/body.gdshader`; the values live in `game/player/body/colors.gd` (all `source_color`). Accent lights go by
+player slot (red, blue), plates by the "armour" setting (black, white): `FINISHES` holds the two. The gloss is
+`gloss.gdshaderinc`, a painted surround mirrored in the plates, with no texture or extra pass. Joints, lines and
+mechanics stay matt. The baked occlusion only shades crevices; spread over a plate it reads as grime.
 
 ## A matching rifle
 
@@ -61,3 +52,10 @@ Drive all colours from the same player parameters, so rifle, hands and body chan
 
 Toes slightly claw-like; black loses facets in shade;
 the back arms are blockier than the bodies.
+
+## Pictures without a window
+
+`godot --headless --path game res://player/body/pose_dump.tscn -- <folder>` writes posed bodies (`knife.json`, `rim.json`);
+`res://player/climber_arms/hang_test.tscn -- <folder>` writes `hang.json`. Then
+`blender -b --factory-startup -P art/cyborg/render_pose.py -- <dump.json> <folder> <name>` draws a contact sheet.
+It repeats `body.gdshader`'s colours, edge light, glow and lift, but not the engine's bloom or tonemap.

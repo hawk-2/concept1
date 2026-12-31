@@ -1002,7 +1002,7 @@ func _climber(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 				# A corner that goes nowhere is dropped for the next trick.
 				done = done or (not scripted and phase_time > 1.0 and feet.distance_squared_to(_start) < 0.25)
 		"dash":
-			if on_wall and not _pressed:
+			if on_wall and not _pressed and is_equal_approx(me.transfer_ready, 1.0):
 				_look = -normal
 				if me.get_aim_direction().dot(-normal) > 0.96 and phase_time > 0.15:
 					# Dash the way the wall goes on; off a narrow face it only catches the next one.
@@ -1021,7 +1021,7 @@ func _climber(cmd: PlayerCommand, me: Player, foe: Player) -> void:
 					cmd.jump_pressed = true
 					_pressed = true
 		"transfer":
-			if on_wall and not _pressed and is_equal_approx(me.transfer_ready, 1.0):
+			if on_wall and not _pressed:
 				if not _has_target:
 					if scripted:
 						_has_target = goal != Vector3.ZERO

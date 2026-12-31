@@ -167,7 +167,7 @@ func _ready() -> void:
 	_apply_place()
 
 
-## The match is in `map_id`: "concrete" or "grid". Any other name has no ambience and no reflections.
+## The match is in `map_id`: "concrete" or "neon". Any other name has no ambience and no reflections.
 func set_environment(map_id: StringName) -> void:
 	_place = map_id if Place.SOUNDS.has(map_id) else &""
 	if _bed != null:

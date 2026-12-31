@@ -20,6 +20,7 @@ const Server = preload("res://server/duel_server.gd")
 const Rooms = preload("res://server/duel_rooms.gd")
 const Duel = preload("res://match/duel.gd")
 const Tuning = preload("res://core/tuning.gd")
+const Colors = preload("res://player/body/colors.gd")
 const TunnelWatchdog = preload("res://net/tunnel_watchdog.gd")
 const SERVER_SCENE := "res://server/dedicated.tscn"
 const LOOPBACK := "127.0.0.1"
@@ -35,6 +36,8 @@ const HELLO := 1
 const PING := 2
 const PONG := 3
 const PRIMARY := 4 # Optional in protocol 6, sent before HELLO and when changed.
+# Optional too, and ignored by builds without it: a client sends its armour, the server passes on the other's.
+const ARMOUR := 5
 const HELLO_TIMEOUT_MS := 4000
 const PING_INTERVAL_MS := 1000
 const SILENCE_LIMIT_MS := 10000
@@ -47,6 +50,11 @@ const LOST := "Connection to the server was lost."
 var my_slot: int = -1
 var match_state: Dictionary = {}
 var protocol: int = PROTOCOL # tests change it
+var armour: int = -1 # this player's pick; -1 follows the setting. Tests and the practice bot set it.
+var opponent_armour: int = 0 # black until the server says otherwise
+var _sent_armour: int = -1
+var _armours: Dictionary[int, int] = {} # server: player -> armour
+var _contrary: bool # the practice bot wears what its opponent did not pick
 var _checked: bool # the server passed the version check
 var _rejected: bool
 var _hello_deadline: int = 0
@@ -91,6 +99,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_reset_client()
 	var args := _user_args()
+	_contrary = args.has("fightbot")
 	if args.has("tunnel-watchdog"):
 		_start_tunnel_watchdog.call_deferred(args)
 		return
@@ -121,6 +130,8 @@ func _start_server(args: Dictionary) -> void:
 		return
 	var bind_address: String = args.get("bind", "*")
 	_local_server = bind_address == LOOPBACK
+	if not _local_server:
+		args.erase("near-spawns") # a test flag
 	var peer := WebSocketMultiplayerPeer.new()
 	var err := peer.create_server(port, bind_address)
 	if err != OK:
@@ -174,6 +185,10 @@ func _on_server_packet(peer_id: int, packet: PackedByteArray) -> void:
 			var room := _room_for(peer_id)
 			if room != null:
 				room.set_primary(peer_id, packet[1])
+	elif packet[0] == ARMOUR and packet.size() == 2 and packet[1] < Colors.ARMOURS.size():
+		if _unchecked.has(peer_id) or _heard.has(peer_id):
+			_armours[peer_id] = packet[1]
+			_tell_armour()
 	elif packet[0] == HELLO and packet.size() == 3 and _unchecked.has(peer_id):
 		var primary: int = _unchecked[peer_id]
 		_unchecked.erase(peer_id)
@@ -184,6 +199,7 @@ func _on_server_packet(peer_id: int, packet: PackedByteArray) -> void:
 		elif _admit_peer(peer_id, primary):
 			_heard[peer_id] = Time.get_ticks_msec()
 			_server_idle_deadline = 0
+			_tell_armour()
 		else:
 			_close_later(peer_id)
 
@@ -214,12 +230,14 @@ func _close_later(peer_id: int) -> void:
 
 func _drop_peer(peer_id: int) -> void:
 	_unchecked.erase(peer_id)
+	_armours.erase(peer_id)
 	if not _heard.erase(peer_id):
 		return
 	if _rooms != null:
 		_rooms.drop(peer_id)
 	else:
 		_server.drop(peer_id)
+	_tell_armour() # a survivor may have moved to another room
 	if _local_server and _heard.is_empty():
 		_server_idle_deadline = Time.get_ticks_msec() + 5000
 
@@ -232,6 +250,17 @@ func _drop_silent_players(now: int) -> void:
 			_drop_peer(peer_id)
 			if multiplayer.get_peers().has(peer_id):
 				(multiplayer as SceneMultiplayer).disconnect_peer(peer_id)
+
+
+# Each player hears what the other one in the room wears.
+func _tell_armour() -> void:
+	for peer_id: int in _heard:
+		var room := _room_for(peer_id)
+		if room == null:
+			continue
+		for other: int in room.players:
+			if other != 0 and other != peer_id and _peer_is_open(peer_id):
+				_send_bytes(peer_id, PackedByteArray([ARMOUR, _armours.get(other, 0)]))
 
 
 func join(url: String) -> void:
@@ -337,6 +366,7 @@ func _process(delta: float) -> void:
 			_on_server_disconnected()
 			return
 		_sync_primary()
+		_sync_armour()
 		if now >= _next_ping:
 			_next_ping = now + PING_INTERVAL_MS
 			_send_bytes(1, PackedByteArray([PING]))
@@ -430,6 +460,8 @@ func _on_connected() -> void:
 	packet.encode_u16(1, protocol)
 	_sent_primary = -1
 	_sync_primary()
+	_sent_armour = -1
+	_sync_armour()
 	_send_bytes(1, packet)
 
 
@@ -444,6 +476,13 @@ func _sync_primary() -> void:
 		_send_bytes(1, PackedByteArray([PRIMARY, primary]))
 
 
+func _sync_armour() -> void:
+	var pick := armour if armour >= 0 else Colors.armour_index(Settings.armour)
+	if pick != _sent_armour:
+		_sent_armour = pick
+		_send_bytes(1, PackedByteArray([ARMOUR, pick]))
+
+
 func spawn_primary(slot: int) -> int:
 	var primary := _spawn_primaries[slot]
 	if primary >= 0:
@@ -454,6 +493,10 @@ func spawn_primary(slot: int) -> int:
 func _on_client_packet(_id: int, packet: PackedByteArray) -> void:
 	if not packet.is_empty() and packet[0] == PONG:
 		_heard_at = Time.get_ticks_msec()
+	elif packet.size() == 2 and packet[0] == ARMOUR and packet[1] < Colors.ARMOURS.size():
+		opponent_armour = packet[1]
+		if _contrary:
+			armour = 1 - opponent_armour
 
 
 func _send_bytes(peer_id: int, packet: PackedByteArray) -> void:
@@ -518,6 +561,7 @@ func _disconnect() -> void:
 
 func _reset_client() -> void:
 	my_slot = -1
+	opponent_armour = 0
 	_checked = false
 	_rejected = false
 	_hello_deadline = 0

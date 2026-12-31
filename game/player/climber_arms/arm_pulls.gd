@@ -19,6 +19,10 @@ const HIGH := 1.6
 const LOW := -1.45
 const NEAR_SIDE := 0.34
 const FAR_SIDE := 1.35
+# Under a ceiling the claws plant this far to their own side of the body.
+const HANG_SIDE := 0.46
+const LIP_LEFT := 1.0 # a lip grip this far above its shoulder is let go for the face below
+const HANG_IN: Array[float] = [0.0, 0.55, 1.0]
 # Places tried round the wanted one: across (own side positive), up.
 const SPOTS: Array[Vector2] = [Vector2(0, 0), Vector2(0.18, 0.0), Vector2(0, -0.25), Vector2(-0.14, 0.0),
 	Vector2(0.18, -0.5), Vector2(0, 0.25), Vector2(0.4, -0.2), Vector2(0, -0.8)]
@@ -41,6 +45,7 @@ class Claw:
 	var way := Vector3.ZERO # shoulder to elbow last tick
 	var aimed := Vector3.ZERO # feet the swing was aimed from
 	var again := false
+	var bow := Vector3.ZERO # out round a lip the straight way would cut through
 
 ## Claws that planted this tick: [point, normal, speed]. `bites` are the claws of a transfer's bite.
 var plants: Array = []
@@ -116,7 +121,7 @@ func _climb(s: Solver, delta: float, stepped: bool) -> void:
 	var speed := input.velocity.slide(normal).length()
 	var pulling := _since < Tuning.CLIMB_PULL_PERIOD + 0.05 and speed > 0.5
 	var head := input.feet + Vector3.UP * (input.height + 0.1)
-	var over := s._cast(head, head - normal * (Tuning.WALL_STANDOFF + 0.35)).is_empty()
+	var over := not s._hang and s._cast(head, head - normal * (Tuning.WALL_STANDOFF + 0.35)).is_empty()
 	if stepped:
 		_start = input.feet
 		var claw := claws[_lead]
@@ -143,7 +148,9 @@ func _climb(s: Solver, delta: float, stepped: bool) -> void:
 			if _aim(s, i, input.feet, claw.goal):
 				var bare := not claws[1 - i].held
 				_swing(s, i, delta if bare else REGRIP, false)
-		elif claw.held and claw.hold.normal.y < 0.7 and claw.hold.normal.dot(normal) < 0.7 and not claw.swinging:
+		elif claw.held and claw.hold.normal.dot(normal) < 0.7 and not claw.swinging and (claw.hold.normal.y < 0.7 \
+				or s._hang or claw.hold.wrist().y - arm.shoulder.y > LIP_LEFT):
+			# Round a corner: this claw's face is no longer the one held. A lip is kept until it is far overhead.
 			if _aim(s, i, input.feet, claw.goal):
 				_swing(s, i, REGRIP, false)
 		elif pulling and i == _lead and not claw.swinging and claws[1 - i].held and not claws[1 - i].loud:
@@ -156,7 +163,7 @@ func _climb(s: Solver, delta: float, stepped: bool) -> void:
 			var from := claw.hold.wrist() - arm.shoulder
 			var lateral := (claw.hold.wrist() - input.feet).dot(across)
 			if from.y < -0.55 or from.y > 0.95 or lateral < NEAR_SIDE - 0.08 or lateral > 1.1 \
-					or from.length() > Solver.EDGE_REACH:
+					or from.length() > Solver.EDGE_REACH or (s._hang and Vector2(from.x, from.z).length() > 0.8):
 				if _aim(s, i, input.feet, claw.goal) and claw.goal.wrist().distance_to(claw.hold.wrist()) > 0.3:
 					_swing(s, i, REGRIP, false)
 		if claw.swinging:
@@ -197,6 +204,17 @@ func _aim(s: Solver, i: int, feet: Vector3, into: Solver.Hold) -> bool:
 	var input := s._input
 	var normal := s._wall_normal
 	var across := s._side(i).slide(normal).normalized()
+	if s._hang:
+		# Overhead: each claw to its own side, reaching well ahead of the way the body goes.
+		var on := input.velocity.slide(normal)
+		var lead := on.normalized() * 0.55 if on.length() > 0.5 else -s._back * 0.05
+		var at := feet + across * HANG_SIDE + lead
+		at.y = s._deck_y
+		# Coming back under a lip the deck begins further in than that: back the way of the face just left.
+		for k in HANG_IN.size():
+			if _find(s, i, at - s._face * HANG_IN[k], normal, across, into):
+				return true
+		return false
 	var up := Vector3.UP.slide(normal).normalized()
 	var shoulder := s.arms[i].shoulder + (feet - input.feet)
 	var way := input.velocity.slide(normal)
@@ -214,7 +232,7 @@ func _aim(s: Solver, i: int, feet: Vector3, into: Solver.Hold) -> bool:
 
 
 func _find(s: Solver, i: int, want: Vector3, normal: Vector3, across: Vector3, into: Solver.Hold) -> bool:
-	var up := Vector3.UP.slide(normal).normalized()
+	var up := normal.cross(across) if s._hang else Vector3.UP.slide(normal).normalized()
 	var other := claws[1 - i]
 	for k in SPOTS.size():
 		var point := want + across * SPOTS[k].x + up * SPOTS[k].y
@@ -263,6 +281,9 @@ static func _flat(into: Solver.Hold, point: Vector3, normal: Vector3, rid: RID, 
 
 # Over the top of the wall: the claws hook onto the roof's edge.
 func _lip(s: Solver, i: int, want: Vector3, normal: Vector3, into: Solver.Hold) -> bool:
+	if normal.y < Solver.CEILING_Y:
+		# Below a ceiling there is only the floor to find.
+		return false
 	var inward := want - normal * 0.14
 	var from := Vector3(inward.x, want.y, inward.z)
 	var hit := s._cast(from, from + Vector3.DOWN * 2.6)
@@ -278,6 +299,15 @@ func _swing(s: Solver, i: int, time: float, loud: bool) -> void:
 	var arm := s.arms[i]
 	var at := claw.was if claw.held or claw.swinging else s._fold_wrist(arm, i)
 	claw.from = at - s._input.feet
+	claw.bow = Vector3.ZERO
+	if claw.held and claw.hold.normal.dot(claw.goal.normal) < 0.7:
+		# Onto another face. Round a lip the way over is out past both of them.
+		var to := claw.goal.wrist()
+		if not s._cast(at, to).is_empty():
+			var out := claw.hold.normal + claw.goal.normal
+			if out.length_squared() < 0.1:
+				out = s._face # top to underside: out past the edge
+			claw.bow = out.normalized() * (at.distance_to(to) * 0.55 + 0.25)
 	claw.swinging = true
 	claw.held = false
 	claw.loud = loud
@@ -305,7 +335,8 @@ func _fly(s: Solver, i: int, delta: float) -> void:
 	# Off slowly, then faster all the way in: it stops dead.
 	var t := pow(p, 2.2)
 	var normal := claw.goal.normal
-	var wrist := (s._input.feet + claw.from).lerp(claw.goal.wrist(), t) + normal * (sin(PI * pow(p, 0.7)) * LIFT)
+	var wrist := (s._input.feet + claw.from).lerp(claw.goal.wrist(), t) + normal * (sin(PI * pow(p, 0.7)) * LIFT) \
+		+ claw.bow * sin(PI * t)
 	arm.state = Solver.State.SWINGING
 	arm.drops = Vector3.ONE * -1.0
 	_set_arm(s, i, arm.shoulder + (wrist - arm.shoulder).limit_length(Solver.REACH), normal)
@@ -397,6 +428,11 @@ func _elbow(s: Solver, i: int, wrist: Vector3) -> Vector3:
 		# Never into the wall.
 		if not long and claws[i].held:
 			free = minf(free, (elbow - wrist).dot(claws[i].hold.normal) + Rig.CLAW_DEPTH - Rig.ELBOW_RADIUS)
+		if s._hang:
+			free = minf(free, s._deck_y - elbow.y - Rig.ELBOW_RADIUS)
+		# Under a deck and round its lip neither link may pass through it.
+		if (s._hang or s._turned_for < 0.8) and (not s._cast(shoulder, elbow).is_empty() or not s._cast(elbow, wrist).is_empty()):
+			free -= 1.0
 		# Short forearms are preferred, as arms stay bent and short.
 		var score := minf(free, 0.03) - (0.0 if long else maxf(0.0, fore - Rig.fore(shoulder.distance_to(wrist))) * 0.02)
 		if score > room:

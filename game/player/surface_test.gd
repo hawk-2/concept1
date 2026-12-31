@@ -35,7 +35,7 @@ var _states: Array[String] = []
 
 func _ready() -> void:
 	var arena := (load("res://arena/arena.tscn") as PackedScene).instantiate()
-	arena.layout = load("res://arena/maps/ruin_layout.gd") if OS.get_environment("SURFACE_MAP") == "ruin" else CyberLayout
+	arena.layout = CyberLayout
 	add_child(arena)
 	_player = (load("res://player/player.tscn") as PackedScene).instantiate()
 	add_child(_player)

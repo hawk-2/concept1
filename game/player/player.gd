@@ -15,6 +15,7 @@ const Jetpack = preload("res://player/jetpack.gd")
 const CameraMotion = preload("res://player/camera_motion.gd")
 const WallClimber = preload("res://player/wall_climber.gd")
 const Cyborg = preload("res://player/body/cyborg.gd") # loads no mesh by itself
+const Colors = preload("res://player/body/colors.gd")
 
 const FLAG_CROUCH := 1 << 0
 const FLAG_ADS := 1 << 1
@@ -56,7 +57,7 @@ var pitch: float
 var crouched: bool
 var wall_n: Vector3
 var wall_ctx: String
-var transfer_ready: float = 1.0
+var transfer_ready: float = 1.0 # the dash charge, 1 when ready
 var flight_ceiling: float = Tuning.FLIGHT_CEILING_DEFAULT # metres; the match sets it from the map
 var arm_target: Vector3
 var arm_phase: int
@@ -582,6 +583,14 @@ func is_boosting() -> bool:
 	return rig == Rig.JETPACK and (jetpack.boosting if is_local else (_remote_flags & FLAG_BOOST) != 0)
 
 
+## 0 black, 1 white plates: this player's own pick, or what the other player's game sent.
+## A forced slot (tools, films) has black for slot 0 and white for slot 1.
+func armour_id() -> int:
+	if slot >= 0:
+		return slot
+	return Colors.armour_index(Settings.armour) if is_local else Net.opponent_armour
+
+
 ## The player slot whose colours this body wears.
 func color_slot() -> int:
 	if slot >= 0:
@@ -596,11 +605,11 @@ func _draw_figure(delta: float) -> void:
 	if not alive or not _body.visible or not is_inside_tree():
 		return
 	if figure == null:
-		figure = Cyborg.create(self, rig, color_slot(), not is_local)
+		figure = Cyborg.create(self, rig, color_slot(), not is_local, armour_id())
 		if figure == null:
 			return
-	if figure.rig != rig or figure.slot != color_slot():
-		figure.dress(rig, color_slot())
+	if figure.rig != rig or figure.slot != color_slot() or figure.armour != armour_id():
+		figure.dress(rig, color_slot(), armour_id())
 	figure.root.show()
 	var look := view_look() if is_local else Vector2(yaw + _draw_turn, pitch)
 	_motion.position = view_position()

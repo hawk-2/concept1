@@ -55,6 +55,8 @@ const LEVEL_SPOTS: Array[Vector2] = [Vector2(0.0, 0.0), Vector2(-0.1, 0.15), Vec
 	Vector2(0.12, 0.2), Vector2(0.0, -0.3), Vector2(-0.15, 0.05), Vector2(0.15, 0.05), Vector2(-0.05, -0.35),
 	Vector2(-0.05, 0.27), Vector2(0.14, -0.3), Vector2(0.05, -0.1)]
 const CONTACT_TOLERANCE := 0.018
+# A wall normal this far down is a ceiling: a deck or an overhang the climber hangs under.
+const CEILING_Y := -0.9
 const FACE_DOT := 0.985
 const UPPER_RADIUS := Rig.UPPER_RADIUS
 const FORE_RADIUS := Rig.FORE_RADIUS
@@ -295,6 +297,11 @@ var _wall_normal: Vector3
 var _wall_plane := Vector3.INF
 var _solved_elbow: Vector3
 var _solved_bend: Vector3
+var _hang := false # under a ceiling
+var _deck_y := INF # its underside
+var _turned_for := 10.0 # seconds since the surface held changed: the arms are going round a corner or a lip
+var _held_normal := Vector3.ZERO
+var _face := Vector3.ZERO # out of the last upright surface held
 var _search_gap := Gap.NO_SUPPORT
 var _motion := Vector3.ZERO
 var _delta := 1.0 / 60.0
@@ -342,6 +349,11 @@ func reset() -> void:
 	flash = 0.0
 	_flight_rid = RID()
 	_dash_age = -1.0
+	_hang = false
+	_deck_y = INF
+	_turned_for = 10.0
+	_held_normal = Vector3.ZERO
+	_face = Vector3.ZERO
 	_old_feet = Vector3.INF
 	_wall_plane = Vector3.INF
 	_wall_normal = Vector3.ZERO
@@ -483,10 +495,23 @@ func _pose(input: Frame, delta: float) -> void:
 	elif not input.transfer:
 		_back = input.body_basis.z
 		_wall_plane = Vector3.INF
+	_hang = input.attached and _wall_normal.y < CEILING_Y
+	if _hang:
+		# No wall to take the body's back from, and the surface is found overhead.
+		_back = Vector3(input.body_basis.z.x, 0.0, input.body_basis.z.z).normalized()
+		_find_deck()
+		_wall_plane = Vector3(input.feet.x, _deck_y, input.feet.z)
+	_turned_for += delta
+	if input.attached:
+		if not _held_normal.is_zero_approx() and _held_normal.dot(_wall_normal) < 0.85:
+			_turned_for = 0.0
+		_held_normal = _wall_normal
+		if absf(_wall_normal.y) < 0.5:
+			_face = _back
 	_delta = delta
 	# The same turn and lean as the player's body visual.
 	var facing := atan2(_back.x, _back.z) if input.attached else input.body_basis.get_euler().y
-	var lean := -Tuning.WALL_LEAN if input.attached or input.transfer else 0.0
+	var lean := -Tuning.WALL_LEAN if (input.attached or input.transfer) and not _hang else 0.0
 	_frame = Basis.from_euler(Vector3(lean, facing, 0.0))
 	_right = _frame.x
 
@@ -1035,7 +1060,17 @@ func _chest_shoulder(i: int) -> Vector3:
 func _chest_frame() -> Basis:
 	var yaw := _input.body_basis.get_euler().y
 	var square_on := absf(cos(yaw - atan2(_back.x, _back.z)))
-	return Basis.from_euler(Vector3(-Tuning.WALL_LEAN * square_on, yaw, 0.0))
+	return Basis.from_euler(Vector3(0.0 if _hang else -Tuning.WALL_LEAN * square_on, yaw, 0.0))
+
+
+# The underside overhead. Past its lip there is nothing to meet and the last height stands.
+func _find_deck() -> void:
+	var from := _input.feet + Vector3.UP * (_input.height * 0.6)
+	var hit := _cast(from, from + Vector3.UP * 2.4)
+	if _ceiling_hit(hit):
+		_deck_y = (hit.position as Vector3).y
+	elif not is_finite(_deck_y):
+		_deck_y = _input.feet.y + _input.height + 0.2
 
 
 func _set_grab(arm: Arm, wrist: Vector3, normal: Vector3, open: bool) -> void:
@@ -1132,7 +1167,8 @@ func _sample(point: Vector3, normal: Vector3, destination: bool) -> bool:
 	var out := 0.34 if destination else 0.83
 	var hit := _cast(point + normal * out, point - normal * 1.18)
 	# A grapple may also land on the ground or a flat roof.
-	if not _wall_hit(hit) and not (destination and normal.y >= 0.99 and _floor_hit(hit)):
+	if not _wall_hit(hit) and not (destination and normal.y >= 0.99 and _floor_hit(hit)) \
+			and not (normal.y < CEILING_Y and _ceiling_hit(hit)):
 		return false
 	_candidate.point = hit.position
 	_candidate.normal = hit.normal
@@ -1544,7 +1580,7 @@ static func claw_offset(normal: Vector3, i: int, radius: float, roll: float = 0.
 
 func _at_contact(hold: Hold, point: Vector3) -> bool:
 	var hit := _cast(point + hold.normal * 0.09, point - hold.normal * 0.045)
-	return (_wall_hit(hit) or (hold.normal.y >= 0.99 and _floor_hit(hit))) and hit.rid == hold.rid and (hit.normal as Vector3).dot(hold.normal) >= FACE_DOT \
+	return (_wall_hit(hit) or (hold.normal.y >= 0.99 and _floor_hit(hit)) or (hold.normal.y < CEILING_Y and _ceiling_hit(hit))) and hit.rid == hold.rid and (hit.normal as Vector3).dot(hold.normal) >= FACE_DOT \
 		and (hit.position as Vector3).distance_squared_to(point) <= CONTACT_TOLERANCE * CONTACT_TOLERANCE
 
 
@@ -1571,6 +1607,13 @@ static func _floor_hit(hit: Dictionary) -> bool:
 		return false
 	var collider := hit.collider as CollisionObject3D
 	return collider != null and (collider.collision_layer & Tuning.LEVEL_MASK) != 0 and (hit.normal as Vector3).y >= 0.99
+
+
+static func _ceiling_hit(hit: Dictionary) -> bool:
+	if hit.is_empty():
+		return false
+	var collider := hit.collider as CollisionObject3D
+	return collider != null and (collider.collision_layer & Tuning.LEVEL_MASK) != 0 and (hit.normal as Vector3).y < CEILING_Y
 
 
 static func overlaps_opening(collider: CollisionObject3D, point: Vector3, normal: Vector3) -> bool:

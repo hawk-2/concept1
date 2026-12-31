@@ -78,6 +78,7 @@ const RELOAD_OFFSETS: Array[Vector3] = [
 
 var body := -1 # whose arms these are, and in which colours
 var slot := -1
+var armour := 0
 var active_weapon := -1
 var _models: Array[AlternateView] = [] # indexed by Weapon
 var _alternate: AlternateView
@@ -246,19 +247,20 @@ static func _look(light: Texture2D, near_clip := 0.25) -> ShaderMaterial:
 
 
 ## The arms of this body, and arms and rifle in this player's colours.
-func dress(new_body: int, new_slot: int) -> void:
+func dress(new_body: int, new_slot: int, new_armour := 0) -> void:
 	if body != new_body:
 		body = new_body
 		_right.shown.mesh = ARMS[body][0]
 		_left.shown.mesh = ARMS[body][1]
 		_arm_look.set_shader_parameter(&"light_tex", ARM_LIGHTS[body])
-	if slot != new_slot:
+	if slot != new_slot or armour != new_armour:
 		slot = new_slot
+		armour = new_armour
 		for look: ShaderMaterial in [_rifle_look, _dropped_look, _arm_look]:
-			Colors.paint(look, slot)
+			Colors.paint(look, slot, armour)
 		for alternate: AlternateView in _models:
 			if alternate != null:
-				Colors.paint(alternate.look, slot)
+				Colors.paint(alternate.look, slot, armour)
 
 
 func _quad(size: Vector2, at: Vector3, shader: Shader) -> MeshInstance3D:
@@ -483,7 +485,8 @@ func _update_firing(delta: float, blend: float) -> void:
 
 # Called once per rendered frame for the local player.
 func update(player, delta: float) -> void:
-	dress(player.rig, player.color_slot())
+	# A stand-in player in the weapon previews has no armour to tell.
+	dress(player.rig, player.color_slot(), player.armour_id() if player.has_method(&"armour_id") else 0)
 	var carbine = player.carbine
 	var fresh: bool = active_weapon != carbine.shown_weapon()
 	_equip(carbine.shown_weapon())

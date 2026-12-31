@@ -8,6 +8,6 @@ void fragment() {
 	if (-VERTEX.z < near_cut) {
 		discard;
 	}
-	paint(COLOR, NORMAL, VIEW, ALBEDO, METALLIC, ROUGHNESS, EMISSION);
+	paint(COLOR, NORMAL, VIEW, INV_VIEW_MATRIX, ALBEDO, METALLIC, ROUGHNESS, SPECULAR, EMISSION);
 	ALPHA = alpha;
 }

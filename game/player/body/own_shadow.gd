@@ -50,10 +50,11 @@ func draw(delta: float) -> void:
 		figure = Cyborg.new()
 		figure.rig = _player.rig
 		figure.slot = _player.color_slot()
+		figure.armour = _player.armour_id()
 		figure.shadow_only = true
 		add_child(figure)
-	if figure.rig != _player.rig or figure.slot != _player.color_slot():
-		figure.dress(_player.rig, _player.color_slot())
+	if figure.rig != _player.rig or figure.slot != _player.color_slot() or figure.armour != _player.armour_id():
+		figure.dress(_player.rig, _player.color_slot(), _player.armour_id())
 	if not figure.root.visible:
 		figure.reset()
 	var look: Vector2 = _player.view_look()

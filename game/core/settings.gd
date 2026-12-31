@@ -7,6 +7,7 @@ signal quality_changed
 signal map_changed
 
 const Tuning = preload("res://core/tuning.gd")
+const Maps = preload("res://arena/maps/maps.gd")
 const CONFIG_PATH := "user://settings.cfg"
 ## 3D resolution below 1.0 is scaled up bilinearly, the only upscaler of the Compatibility
 ## renderer; 1.0 draws 3D at the window size. The HUD and crosshair always draw at full size.
@@ -48,7 +49,8 @@ var camera_motion: float = 1.0 # 0 keeps the view still
 var motion_blur := true
 ## The one default server. Never read from the settings file; "--server-url=" overrides it for a run.
 var primary: int = 0 # Tuning.Weapon.RIFLE or SNIPER
-var map: String = "cyber": # arena for Practice and Host
+var armour := "black" # plates: "black" or "white"
+var map: String = Maps.DEFAULT: # environment for Practice and Host
 	set(value):
 		if value != map:
 			map = value
@@ -70,30 +72,6 @@ var resolution_cap := true:
 		if resolution_cap != value:
 			resolution_cap = value
 			_apply_render_scale()
-			quality_changed.emit()
-## Standing water reflects the street around it.
-var mirror := true:
-	set(value):
-		if mirror != value:
-			mirror = value
-			quality_changed.emit()
-## Ground mist and the glow under the lamps.
-var mist := true:
-	set(value):
-		if mist != value:
-			mist = value
-			quality_changed.emit()
-## Relief on walls within a few metres.
-var parallax := true:
-	set(value):
-		if parallax != value:
-			parallax = value
-			quality_changed.emit()
-## Caged work lamps, the shop sign and their light.
-var lamps := true:
-	set(value):
-		if lamps != value:
-			lamps = value
 			quality_changed.emit()
 
 
@@ -223,6 +201,7 @@ func save() -> void:
 	config.set_value("look", "fov", fov)
 	config.set_value("look", "ads_fov", ads_fov)
 	config.set_value("play", "primary", primary)
+	config.set_value("play", "armour", armour)
 	config.set_value("play", "map", map)
 	config.set_value("play", "practice_opponent", practice_opponent)
 	config.set_value("play", "intro_matches", intro_matches)
@@ -231,10 +210,6 @@ func save() -> void:
 	config.set_value("display", "fullscreen", fullscreen)
 	config.set_value("quality", "render_scale", render_scale)
 	config.set_value("quality", "resolution_cap", resolution_cap)
-	config.set_value("quality", "mirror", mirror)
-	config.set_value("quality", "mist", mist)
-	config.set_value("quality", "parallax", parallax)
-	config.set_value("quality", "lamps", lamps)
 	var result := config.save(CONFIG_PATH)
 	if result != OK:
 		push_warning("Could not save settings: %s" % error_string(result))
@@ -251,7 +226,8 @@ func load() -> void:
 	# Headless runs are tests, servers and bots: they keep the defaults whatever the player last chose.
 	if DisplayServer.get_name() != "headless":
 		primary = clampi(int(config.get_value("play", "primary", primary)), 0, 1)
-		map = str(config.get_value("play", "map", map))
+		armour = "white" if str(config.get_value("play", "armour", armour)) == "white" else "black"
+		map = Maps.id(str(config.get_value("play", "map", map)))
 		practice_opponent = clampi(int(config.get_value("play", "practice_opponent", practice_opponent)), 0, 2)
 	intro_matches = int(config.get_value("play", "intro_matches", intro_matches))
 	camera_motion = clampf(float(config.get_value("look", "camera_motion", camera_motion)), 0.0, 1.0)
@@ -259,7 +235,3 @@ func load() -> void:
 	fullscreen = bool(config.get_value("display", "fullscreen", fullscreen))
 	render_scale = float(config.get_value("quality", "render_scale", render_scale))
 	resolution_cap = bool(config.get_value("quality", "resolution_cap", resolution_cap))
-	mirror = bool(config.get_value("quality", "mirror", mirror))
-	mist = bool(config.get_value("quality", "mist", mist))
-	parallax = bool(config.get_value("quality", "parallax", parallax))
-	lamps = bool(config.get_value("quality", "lamps", lamps))

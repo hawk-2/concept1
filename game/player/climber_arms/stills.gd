@@ -1,6 +1,6 @@
 extends Node
 ## Side-camera pictures of the arms moving the body, on the film's climber, to ../shots/night (from game/: three up).
-## godot --path game --resolution 1280x720 res://player/climber_arms/stills.tscn  (--film-map=cyber)
+## godot --path game --resolution 1280x720 res://player/climber_arms/stills.tscn  (--film-map=neon)
 
 const FILM := preload("res://film/film.tscn")
 const Player = preload("res://player/player.gd")
@@ -29,7 +29,7 @@ func _run() -> void:
 		bot.armed = false
 		bot.enter("hold")
 	film._place(1 - up, Vector3(-18.0, 0.0, -18.0), 0.0)
-	var spots: Dictionary = film.SPOTS.get(film.map, film.SPOTS.ruin)
+	var spots: Dictionary = film.SPOTS[film.Maps.resolve(film.map)]
 	var climber = film.bots[up]
 	film._picked = film.Cam.SIDE
 	film._cut_to(film.Cam.SIDE)

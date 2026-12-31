@@ -16,6 +16,7 @@ const CHEST_HALF := 0.34 # the chest and an upper arm, from the middle outwards
 const SWELL_RATE := 0.3
 
 var _slot := -1
+var _armour := -1
 var _merged := false
 var _claws: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO] # where each claw last was
 var _facings: Array[Vector3] = [Vector3.UP, Vector3.UP]
@@ -59,9 +60,12 @@ func _collect(view: View, into: Array[MeshInstance3D]) -> void:
 # An opponent's arms wait for the body they hang from: the player calls hang() after posing it.
 func _process(delta: float) -> void:
 	var player = _player
-	if _slot != player.color_slot():
+	if _slot != player.color_slot() or _armour != player.armour_id():
 		_slot = player.color_slot()
-		_view.set_scheme(_slot)
+		_armour = player.armour_id()
+		_view.set_scheme(_slot, _armour)
+		if _ghost != null:
+			_ghost.set_scheme(_slot, _armour)
 	if _merged == player.is_local:
 		_merged = not player.is_local
 		# The merged mesh is drawn instead; outside the tree the view's own pieces only hold their places.
@@ -94,7 +98,7 @@ func hang_shadow(figure: Node, delta: float) -> void:
 				piece.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_ghost = View.new()
 		add_child(_ghost)
-		_ghost.set_scheme(_player.color_slot())
+		_ghost.set_scheme(_player.color_slot(), _player.armour_id())
 		_collect(_ghost, _ghost_pieces)
 		for limb in _ghost._limbs:
 			_ghost.remove_child(limb.root)
@@ -150,6 +154,8 @@ func _hang_arm(arm: Solver.Arm, chest: Transform3D, figure: Node, i: int, delta:
 	var elbow := shoulder
 	if ride < 1.0:
 		elbow = _round_trunk(chest, shoulder, _elbow(shoulder, wrist, chest.origin, figure, i, delta), wrist, i, delta)
+		if figure.hang > 0.0 or normal.y < Solver.CEILING_Y:
+			elbow = _under_deck(chest, shoulder, elbow, wrist, normal, side, figure.hang)
 	if ride > 0.0:
 		# At rest the arm trails at the side behind the back, claw down. In a dash it reaches out and ahead.
 		var free := smoothstep(0.0, 1.0, _reach)
@@ -170,6 +176,20 @@ func _hang_arm(arm: Solver.Arm, chest: Transform3D, figure: Node, i: int, delta:
 	arm.mount = figure.root.global_position + carrier * Vector3(0.0, 0.0, BodyRig.RING)
 	arm.shoulder = shoulder
 	arm.frame = chest.basis
+
+
+# Hanging, the elbows stand out to the sides of the chest, a little low and behind, and never in the deck.
+func _under_deck(chest: Transform3D, shoulder: Vector3, elbow: Vector3, wrist: Vector3, normal: Vector3, side: float, weight: float) -> Vector3:
+	var pole := chest.basis.x * side + Vector3.DOWN * 0.35 + chest.basis.z * 0.3
+	var hung := BodyRig.joint(shoulder, wrist, ArmRig.UPPER, maxf(ArmRig.fore(shoulder.distance_to(wrist)), FORE_LEAST), pole)
+	var way := (elbow - shoulder).normalized().slerp((hung - shoulder).normalized(), weight)
+	if normal.y < Solver.CEILING_Y:
+		var rise := wrist.y + ArmRig.CLAW_DEPTH - ELBOW_ROOM - shoulder.y
+		if way.y * ArmRig.UPPER > rise:
+			var y := clampf(rise / ArmRig.UPPER, -0.95, 0.95)
+			var flat := Vector3(way.x, 0.0, way.z).normalized() * sqrt(1.0 - y * y)
+			way = Vector3(flat.x, y, flat.z)
+	return shoulder + way * ArmRig.UPPER
 
 
 # An upper arm that would cut through the side of the chest goes out round it: the forearm slides out and

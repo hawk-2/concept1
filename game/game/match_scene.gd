@@ -3,7 +3,7 @@ extends Node3D
 const ARENA := preload("res://arena/arena.tscn")
 const PLAYER := preload("res://player/player.tscn")
 const HUD := preload("res://ui/visor/visor_hud.tscn")
-const RUIN_LOOK := "res://arena/looks/ruin/ruin_look.gd"
+const Maps = preload("res://arena/maps/maps.gd")
 const PAUSE := preload("res://ui/pause_menu.tscn")
 const Player = preload("res://player/player.gd")
 const Arena = preload("res://arena/arena.gd")
@@ -75,24 +75,19 @@ func _ready() -> void:
 	# The view is drawn between ticks, so ticks must land where real time puts them.
 	Engine.physics_jitter_fix = 0.0
 	_arena = ARENA.instantiate() as Arena
-	# The server names the arena; an unknown name falls back to the ruin.
-	var map := str(Net.match_state.get("map", "ruin"))
-	var layout := "res://arena/maps/%s_layout.gd" % map
-	var look_path := "res://arena/looks/%s/%s_look.gd" % [map, map]
-	_surface = 1 if map == "concrete" else (2 if map == "grid" or map == "cyber" else 0)
-	if map.is_valid_ascii_identifier() and ResourceLoader.exists(layout) and ResourceLoader.exists(look_path):
-		_arena.set("layout", load(layout))
-	else:
-		look_path = RUIN_LOOK
+	# The server names the environment.
+	var map := Maps.id(str(Net.match_state.get("map", "")))
+	_surface = Maps.surface(map)
+	_arena.set("layout", Maps.layout(map))
 	add_child(_arena)
 	if DisplayServer.get_name() != "headless" and not OS.has_feature("dedicated_server"):
-		var look: RefCounted = (load(look_path) as Script).new()
-		look.apply(_arena)
+		Maps.dress(_arena, map)
 	_effects = ShotEffects.new()
 	add_child(_effects)
 	_audio = GunAudio.new()
 	add_child(_audio)
-	_audio.set_environment(map)
+	if _audio.has_method(&"set_environment"):
+		_audio.call(&"set_environment", StringName(map))
 	_hit_audio = HitAudio.new()
 	add_child(_hit_audio)
 	_hit_fx = HitEffects.new()

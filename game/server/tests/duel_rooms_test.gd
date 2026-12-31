@@ -91,7 +91,7 @@ func _exercise(rooms: Rooms) -> void:
 			"Five clients pair in order into two playing duels and one waiting room"):
 		return
 	for client in _clients:
-		_check(client.net.match_state.map == "cyber", "Each client joins Cyber City")
+		_check(client.net.match_state.map == "concrete", "Each client joins the concrete city")
 	var first_space := first.get_world_3d().space
 	var second_space := second.get_world_3d().space
 	var waiting_space := waiting.get_world_3d().space

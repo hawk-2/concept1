@@ -2,7 +2,7 @@ extends Node3D
 ## Poses the bodies in the live arena and saves contact sheets into ../shots. Closes itself.
 ## Run windowed: res://player/body/body_preview.tscn -- <sheet names>
 
-const RuinLook = preload("res://arena/looks/ruin/ruin_look.gd")
+const CyberLook = preload("res://arena/looks/cyber/cyber_look.gd")
 const Cyborg = preload("res://player/body/cyborg.gd")
 const Tuning = preload("res://core/tuning.gd")
 const STEP := 1.0 / 120.0
@@ -22,7 +22,7 @@ func _ready() -> void:
 	DisplayServer.window_set_size(Vector2i(1920, 1080))
 	_arena = (load("res://arena/arena.tscn") as PackedScene).instantiate()
 	add_child(_arena)
-	RuinLook.new().apply(_arena)
+	CyberLook.new().apply(_arena)
 	add_child(_camera)
 	_camera.make_current()
 	get_tree().create_timer(100.0).timeout.connect(get_tree().quit.bind(1))
@@ -197,7 +197,7 @@ func sheet_jet() -> void:
 func sheet_climb() -> void:
 	open(6, 3, Vector2i(320, 520))
 	var n := Vector3.LEFT
-	var at := Vector3(-4.0 - Tuning.WALL_STANDOFF, 6.0, 0.0)
+	var at := Vector3(-6.5 - Tuning.WALL_STANDOFF, 6.0, 0.0)
 	var into := -PI * 0.5
 	var up := Vector3.UP * 0.95
 	# Hanging still with the aim turned six ways, then six frames up, then along the wall.
@@ -246,7 +246,7 @@ func play(ticks: int) -> void:
 func sheet_arms() -> void:
 	open(6, 4, Vector2i(320, 520))
 	var n := Vector3.LEFT
-	var at := Vector3(-4.0 - Tuning.WALL_STANDOFF, 3.0, 1.0)
+	var at := Vector3(-6.5 - Tuning.WALL_STANDOFF, 3.0, 1.0)
 	var eye := Vector3(-3.7, 1.0, 3.0)
 	var up := Vector3.UP * 1.0
 	for slot in 2:
@@ -312,7 +312,7 @@ func sheet_b_jet() -> void:
 
 func sheet_b_climb() -> void:
 	open(4, 1, Vector2i(480, 1080))
-	puppet(1, 1, Vector3(-4.0 - Tuning.WALL_STANDOFF, 2.0, 1.0), -PI * 0.5 - 1.0)
+	puppet(1, 1, Vector3(-6.5 - Tuning.WALL_STANDOFF, 2.0, 1.0), -PI * 0.5 - 1.0)
 	var up := Vector3.UP * 1.3
 	_state["mode"] = 3
 	_state["wall_n"] = Vector3.LEFT

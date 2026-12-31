@@ -1,6 +1,6 @@
 extends Node3D
 ## Headless checks for the hit feedback layer. With --capture-hits it draws the stage pictures
-## over the ruin instead; with --bench-hits it alternates the layer on and off for a minute.
+## over the city instead; with --bench-hits it alternates the layer on and off for a minute.
 
 const SCENE := preload("res://ui/hit_feedback/hit_feedback.tscn")
 const HitFeedback := preload("res://ui/hit_feedback/hit_feedback.gd")
@@ -8,14 +8,14 @@ const PlayerCommand := preload("res://player/player_command.gd")
 const Player := preload("res://player/player.gd")
 const PLAYER := preload("res://player/player.tscn")
 const ARENA := preload("res://arena/arena.tscn")
-const RUIN_LOOK := "res://arena/looks/ruin/ruin_look.gd"
+const Maps = preload("res://arena/maps/maps.gd")
 const VISOR := preload("res://ui/visor/visor_hud.tscn")
 const Tuning := preload("res://core/tuning.gd")
 const VIEW := Vector2(1280, 720)
 const AHEAD := Vector3(0, 0, -10)
 const SIZE := Vector2i(1920, 1080)
-const PUPPET_AT := Vector3(6.0, 0.0, 9.4)
-const STAND_AT := Vector3(5.72, 0.0, 18.6)
+const PUPPET_AT := Vector3(10.0, 0.0, 9.4)
+const STAND_AT := Vector3(9.72, 0.0, 18.6)
 const LATENCY := 2 # frames between the local shot and its confirmation
 
 var _failures := 0
@@ -329,8 +329,7 @@ func _stage() -> void:
 		return
 	var arena: Node3D = ARENA.instantiate()
 	add_child(arena)
-	var look: RefCounted = (load(RUIN_LOOK) as Script).new()
-	look.apply(arena)
+	Maps.dress(arena, Maps.DEFAULT)
 	_puppet = PLAYER.instantiate() as Player
 	_puppet.is_local = false
 	add_child(_puppet)

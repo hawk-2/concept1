@@ -1,17 +1,10 @@
 extends Node3D
 ## Builds map collision deterministically for the server and the client.
 
-const RuinLayout := preload("res://arena/maps/ruin_layout.gd")
+const CyberLayout := preload("res://arena/maps/cyber_layout.gd")
 const BARRIER_THICKNESS := 1.0
-const CELL := RuinLayout.CELL
-const FOOTPRINT := RuinLayout.FOOTPRINT
-const STREET := CELL - FOOTPRINT
-const BOUND := RuinLayout.BOUND
-const CEILING := RuinLayout.CEILING
-const ROW_NAMES := RuinLayout.ROW_NAMES
-const HEIGHTS := RuinLayout.HEIGHTS
 
-@export var layout: Script = RuinLayout
+@export var layout: Script = CyberLayout
 
 ## Tint by height level: low roofs read pale, high roofs read warm/red.
 const LEVEL_COLORS: Dictionary = {

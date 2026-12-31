@@ -52,7 +52,7 @@ func run(arena: Node3D, effects: Node3D, hit_fx: Node3D, marks: Control, player:
 		_label_text = _label.text
 		_label.text = DIGITS
 	_bodies(front)
-	# The parts of the ruin that are behind the player.
+	# The parts of the arena that are behind the player.
 	for part: Node in arena.find_children("*", "GeometryInstance3D", true, false):
 		var key := _material_key(part)
 		if not key.is_empty() and not _seen.has(key):

@@ -61,6 +61,7 @@ func _ready() -> void:
 	await _test_diagonal_faces()
 	await _test_lips()
 	await _test_dash_room()
+	await _test_dash_recharge()
 	await _test_dash_along_wall()
 	await _test_falling_transfer()
 	await _test_blocked_corner()
@@ -249,9 +250,9 @@ func _test_transfers() -> void:
 	cmd.reload_pressed = true
 	cmd.jump_pressed = true
 	await _step(cmd)
-	_expect(_player.mode == Player.Mode.TRANSFER and is_zero_approx(_player.transfer_ready)
+	_expect(_player.mode == Player.Mode.TRANSFER and is_equal_approx(_player.transfer_ready, 1.0)
 		and not _marker().visible and _player.get_hud_state()["ads"] and _reloads == 1,
-		"Aimed reach starts immediately, spends charge, and preserves ADS and reload")
+		"Aimed reach starts immediately, spends no charge, and preserves ADS and reload")
 	cmd.jump_pressed = false
 	cmd.reload_pressed = false
 	var reached := false
@@ -277,23 +278,16 @@ func _test_transfers() -> void:
 		"Uphill transfer attaches at the highlighted face")
 	_expect(shots_before == 1, "Fire remains available while attached")
 
+	# No wait at all: the next transfer is taken on the first tick back on a wall.
 	cmd = _look_at(Vector3(0, 1.8, 0))
 	await _step(cmd)
-	_expect(_player.wall_ctx == "LAUNCH" and not _marker().visible and _player.transfer_ready < 1.0,
-		"Recharge removes the assisted destination cue")
+	_expect(_player.wall_ctx == "TRANSFER" and _marker().visible, "The next destination is marked at once")
 	cmd.jump_pressed = true
 	await _step(cmd)
-	_expect(_player.mode == Player.Mode.TRANSFER and _player.transfer_ready < 1.0,
-		"Space still detaches and launches during recharge")
+	var again := _player.mode == Player.Mode.TRANSFER and _player.arm_phase == Player.ArmPhase.REACH
 	cmd.jump_pressed = false
 	await _finish_launch(cmd)
-	_expect(_on_wall(Vector3.RIGHT), "Unassisted launch still auto-attaches during recharge")
-	var ticks_left := roundi((1.0 - _player.transfer_ready) * Tuning.TRANSFER_RECHARGE * 60.0)
-	for _i in range(ticks_left - 1):
-		await _step(cmd)
-	_expect(_player.transfer_ready < 1.0, "Assisted reach stays uncharged until the recharge ends")
-	await _step(cmd)
-	_expect(is_equal_approx(_player.transfer_ready, 1.0), "Assisted reach recharges at one second")
+	_expect(again and _on_wall(Vector3.RIGHT), "Two transfers in a row with no wait both succeed")
 
 	await _place(Vector3(3.3, 3.3, 0))
 	await _grab(Vector3.RIGHT)
@@ -412,7 +406,7 @@ func _test_floor_grapple() -> void:
 		cmd.jump_pressed = key == "jump"
 		cmd.grab_pressed = key == "grab"
 		await _step(cmd)
-		var from_reach := _player.arm_phase == Player.ArmPhase.REACH and is_zero_approx(_player.transfer_ready)
+		var from_reach := _player.arm_phase == Player.ArmPhase.REACH
 		cmd.jump_pressed = false
 		cmd.grab_pressed = false
 		var phases := {}
@@ -426,14 +420,13 @@ func _test_floor_grapple() -> void:
 		_expect(_player.mode == Player.Mode.GROUND and _player.wall_n == Vector3.ZERO and _player.is_on_floor()
 			and _player.arm_phase == Player.ArmPhase.NONE and absf(_player.global_position.x - 3.0) < 0.05
 			and _player.velocity.is_zero_approx(), "It ends standing on the spot, holding nothing (%s)" % _player.global_position)
-		var charge: float = _player.transfer_ready
 		cmd = _look(Vector3.BACK)
 		cmd.move = Vector2.UP
 		var stood := _player.global_position
 		for _i in range(30):
 			await _step(cmd)
 		_expect(_player.mode == Player.Mode.GROUND and _player.global_position.z > stood.z + 2.0
-			and charge < 1.0, "Then walks on foot, the grapple's recharge still running on arrival (%.2f)" % charge)
+			and is_equal_approx(_player.transfer_ready, 1.0), "Then walks on foot, the dash charge untouched by the grapple")
 
 	# Across open ground on foot.
 	await _place(Vector3(20, 0.04, 20), 10)
@@ -674,7 +667,7 @@ func _test_dash_directions() -> void:
 	cmd.jump_pressed = true
 	await _step(cmd)
 	_expect(highlighted and _player.mode == Player.Mode.TRANSFER and not _marker().visible
-		and is_equal_approx(_player.transfer_ready, 1.0) and _player.global_position.z < start.z - 0.28,
+		and is_zero_approx(_player.transfer_ready) and _player.global_position.z < start.z - 0.28,
 		"Space with A and W dashes left and takes priority over the highlighted transfer")
 	_expect(is_equal_approx(_player.velocity.length(), 18.0) and is_zero_approx(_player.velocity.y)
 		and is_zero_approx(_player.velocity.x), "Left dash starts horizontal at 18 m/s, along the wall only")
@@ -810,13 +803,13 @@ func _test_grab_after_miss() -> void:
 	var marked := _player.wall_ctx == "GRAB" and _marker().visible
 	cmd.grab_pressed = true
 	await _step(cmd)
-	var launched := _player.mode == Player.Mode.TRANSFER and is_zero_approx(_player.transfer_ready)
+	var launched := _player.mode == Player.Mode.TRANSFER
 	cmd.grab_pressed = false
 	await _finish_launch(cmd)
 	_expect(missed and marked and launched and _on_wall(Vector3.LEFT),
 		"Shift works in the air after a missed dash (%s %s %s %s)" % [missed, marked, launched, _player.mode])
 
-	# Still recharging: a dash that misses straight away gets no aimed grab.
+	# The dash still recharging does not hold the arms back.
 	far_wall.position.z += 100.0
 	cmd = _look(Vector3.LEFT)
 	cmd.move = Vector2.RIGHT
@@ -826,13 +819,13 @@ func _test_grab_after_miss() -> void:
 	cmd.move = Vector2.ZERO
 	await _finish_launch(cmd)
 	var waiting := _player.mode == Player.Mode.AIR
-	var recharging := _player.transfer_ready < 1.0 # a short recharge can be over by now; then there is nothing to hold back
+	var recharging := _player.transfer_ready < 1.0
 	var reach := _box("Too soon wall", _player.global_position + Vector3(5, 0, 0), Vector3(1, 8, 6))
 	await _step(cmd)
 	cmd = _look_at(_player.global_position + Vector3(4.5, 0.5, 0))
 	cmd.grab_pressed = true
 	await _step(cmd)
-	_expect(waiting and (not recharging or _player.mode == Player.Mode.AIR), "The recharge still holds back an aimed grab after a miss")
+	_expect(waiting and recharging and _player.mode == Player.Mode.TRANSFER, "An aimed grab works while the dash recharges")
 	wall.queue_free()
 	far_wall.queue_free()
 	reach.queue_free()
@@ -1253,6 +1246,40 @@ func _test_dash_room() -> void:
 		piece.queue_free()
 
 
+# One dash, then none until DASH_RECHARGE has passed since it started.
+func _test_dash_recharge() -> void:
+	var wall := _box("Recharge wall", Vector3(-31, 4, -20), Vector3(2, 8, 30))
+	await _place(Vector3(-30.0 + Tuning.WALL_STANDOFF, 3, -10))
+	await _grab(Vector3.LEFT)
+	var dash := _look(Vector3.LEFT)
+	dash.move = Vector2.RIGHT
+	dash.jump_pressed = true
+	var idle := _look(Vector3.LEFT)
+	await _step(dash)
+	var ticks := 1
+	while _player.mode == Player.Mode.TRANSFER and ticks < 40:
+		await _step(idle)
+		ticks += 1
+	for _i in range(8): # the catch finishes its glide to the grip
+		await _step(idle)
+		ticks += 1
+	await _step(dash)
+	ticks += 1
+	_expect(_on_wall(Vector3.RIGHT) and _player.transfer_ready > 0.0 and _player.transfer_ready < 1.0,
+		"A second dash inside the recharge is refused and the wall stays held")
+	while ticks < roundi(Tuning.DASH_RECHARGE * 60.0) - 1:
+		await _step(idle)
+		ticks += 1
+	_expect(_player.transfer_ready < 1.0, "The dash stays uncharged until the recharge ends")
+	await _step(idle)
+	await _step(idle)
+	_expect(is_equal_approx(_player.transfer_ready, 1.0), "The dash recharges after DASH_RECHARGE")
+	await _step(dash)
+	_expect(_player.mode == Player.Mode.TRANSFER and _player.wall_climber._dash_catching
+		and is_zero_approx(_player.transfer_ready), "A dash after the recharge succeeds")
+	wall.queue_free()
+
+
 # The body falls while the arms reach, past a slab that then lies across the straight way to the hold.
 func _test_falling_transfer() -> void:
 	var wall := _box("Far hold", Vector3(-1, 9, -18), Vector3(2, 18, 6))
@@ -1529,6 +1556,11 @@ func _test_under_dash() -> void:
 	await _under_dash(Vector3.RIGHT, Vector2.UP)
 	var length := _player.global_position.x - start.x
 	_expect(_hanging() and length > 7.5 and length < 9.5, "A dash re-grabs the underside at its end (%.2f m)" % length)
+	await _hold(_keys(Vector3.RIGHT, Vector2.ZERO), 8) # settled on the deck, still recharging
+	var soon := _keys(Vector3.RIGHT, Vector2.DOWN)
+	soon.jump_pressed = true
+	await _step(soon)
+	_expect(_hanging() and _player.transfer_ready > 0.0 and _player.transfer_ready < 1.0, "An underside dash inside the recharge is refused and the deck stays held")
 
 	# Into the pier, and out past the lip.
 	await _aim_grab(Vector3(-22, 0.04, 18), Vector3(-22, 5, 18))
@@ -1597,25 +1629,25 @@ func _test_arena() -> void:
 	var arena := scene.instantiate() as Node3D
 	add_child(arena)
 	await get_tree().physics_frame
-	_player.respawn(Transform3D(Basis.IDENTITY, Vector3(0, 6, -12)), Player.Rig.CLIMBER)
+	_player.respawn(Transform3D(Basis.IDENTITY, Vector3(-3.5, 6, -40)), Player.Rig.CLIMBER)
 	var cmd := _look(Vector3.FORWARD)
 	for _i in range(5):
 		await _step(cmd)
-	cmd.move = Vector2.RIGHT
+	cmd.move = Vector2.LEFT
 	for _i in range(70):
 		await _step(cmd)
 	cmd.move = Vector2.ZERO
 	await _step(cmd)
-	_expect(_on_wall(Vector3.RIGHT) and _player.global_position.x > 4.0, "Arena slot 1 walks off its roof onto the building wall")
-	cmd = _look(Vector3.RIGHT)
+	_expect(_on_wall(Vector3.LEFT) and _player.global_position.x < -6.5, "Arena slot 1 walks off its roof onto the building wall")
+	cmd = _look(Vector3.LEFT)
 	await _step(cmd)
 	var marked := _player.wall_ctx == "TRANSFER" and _marker().visible
 	cmd.jump_pressed = true
 	await _step(cmd)
 	cmd.jump_pressed = false
 	await _finish_launch(cmd)
-	_expect(marked and _on_wall(Vector3.LEFT) and absf(_player.global_position.x - (8.0 - Tuning.WALL_STANDOFF)) < 0.01,
-		"Arena slot 1 climber highlights and crosses the east street")
+	_expect(marked and _on_wall(Vector3.RIGHT) and absf(_player.global_position.x - (-13.5 + Tuning.WALL_STANDOFF)) < 0.01,
+		"Arena slot 1 climber highlights and crosses the west street")
 
 
 func _count_shot(_origin: Vector3, _direction: Vector3) -> void:

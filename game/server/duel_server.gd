@@ -4,9 +4,13 @@ signal message(peer: int, event: String, args: Array)
 signal state_relay(peer: int, slot: int, match_id: int, life_id: int, state: Dictionary)
 
 const Duel = preload("res://match/duel.gd")
+const Maps = preload("res://arena/maps/maps.gd")
 const Tuning = preload("res://core/tuning.gd")
 const ARENA := "res://arena/arena.tscn"
 const SPAWNS := [Vector3(0, 6, 12), Vector3(0, 6, -12), Vector3(12, 9, 12)]
+# With --near-spawns, which session.gd drops unless the server is bound to loopback, both players start
+# in one street in sight of each other, so a scripted duel needs no route across the city.
+const NEAR_SPAWNS := [Vector3(-6, 0, 30), Vector3(6, 0, 30)]
 # A climber falling from the ceiling reaches about 44 m/s before landing.
 const MAX_SPEED := 54.0
 const MOVEMENT_SLACK := 6.0
@@ -22,6 +26,7 @@ var rules := Duel.new()
 var players: Array[int] = [0, 0]
 var rejected_shots: Dictionary[StringName, int] = {}
 var _arena: Node3D
+var _near_spawns := false
 var _arena_bound: float = 30.0
 var _arena_ceiling: float = 30.0
 var _puppets: Dictionary[int, StaticBody3D] = {}
@@ -39,6 +44,7 @@ var _now: float = 0.0
 
 func configure(args: Dictionary) -> void:
 	rules.configure(args)
+	_near_spawns = args.has("near-spawns")
 	rules.changed.connect(func(state: Dictionary) -> void: _broadcast("match", [state]))
 	rules.spawned.connect(_spawn)
 	rules.health_changed.connect(func(slot: int, hp: int) -> void:
@@ -61,9 +67,7 @@ func _ready() -> void:
 			var instance := scene.instantiate()
 			if instance is Node3D and instance.has_method("get_spawn_transform") and instance.has_method("get_target_transform"):
 				_arena = instance
-				var layout := "res://arena/maps/%s_layout.gd" % rules.state.map
-				if ResourceLoader.exists(layout):
-					_arena.set("layout", load(layout))
+				_arena.set("layout", Maps.layout(rules.state.map))
 				var active_layout := _arena.get("layout") as Script
 				_arena_bound = active_layout.BOUND
 				_arena_ceiling = active_layout.CEILING
@@ -123,6 +127,8 @@ func _spawn(slot: int, rig: int, life_id: int) -> void:
 	if _arena != null:
 		if slot == Duel.TARGET_SLOT:
 			xform = _arena.call("get_target_transform")
+		elif _near_spawns:
+			xform = Transform3D(Basis.looking_at(Vector3.RIGHT if slot == 0 else Vector3.LEFT), NEAR_SPAWNS[slot])
 		else:
 			xform = _arena.call("get_spawn_transform", slot)
 	var body: StaticBody3D

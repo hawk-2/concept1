@@ -11,7 +11,7 @@ const Tuning = preload("res://core/tuning.gd")
 const EYE := Vector3(0.0, 1.6, 0.0)
 const CHEST := Vector3(0.0, 0.9, 0.0)
 const HIGH := 27.0 # above every roof, so every line is clear
-const HIT_MAP := "ruin" # the target and flight paths below use this map's geometry
+const HIT_MAP := "concrete" # the target and flight paths below use the city's geometry
 
 
 # Holds every packet for a while, both ways, like a distant server.
@@ -427,7 +427,7 @@ func _clear_spot(point: Vector3, distance: float) -> Vector3:
 	for up: float in [0.35, 0.5, 0.7, 1.0, 1.5]:
 		for turn in range(24):
 			var from := point + Vector3(cos(turn * TAU / 24.0), up, sin(turn * TAU / 24.0)).normalized() * distance
-			if absf(from.x) > 29.0 or absf(from.z) > 29.0 or from.y > 29.0:
+			if absf(from.x) > 49.0 or absf(from.z) > 49.0 or from.y > 29.0:
 				continue
 			if space.intersect_ray(PhysicsRayQueryParameters3D.create(from, point, Tuning.LEVEL_MASK)).is_empty():
 				return from
@@ -483,7 +483,7 @@ func _open(practice: bool, one_way_ms: int, armory := false) -> bool:
 	var port := _spare_port()
 	_host = _session("HitHost")
 	var args := {"port": str(port), "bind": "127.0.0.1", "countdown": "0.05", "match-time": "900",
-		"map": "cyber" if armory else HIT_MAP}
+		"map": HIT_MAP}
 	if practice:
 		args["practice"] = ""
 	if armory:

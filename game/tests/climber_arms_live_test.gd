@@ -12,10 +12,8 @@ const CLOSE := 0.03
 
 var _match
 var _player: Player
-var _look := Vector3.ZERO
 var _look_dir := Vector3.ZERO
 var _pace := 5.0
-var _goal := Vector3.INF
 var _late: Node
 var _fails := 0
 var _plants := 0 # claw_planted signals so far
@@ -41,7 +39,7 @@ func _ready() -> void:
 	add_child(main)
 	await _wait(0.5)
 	Settings.practice_opponent = 0 # the saved choice may be a bot; this test needs the still target
-	Settings.map = "ruin"
+	Settings.map = "concrete"
 	main._practice()
 	while not (is_instance_valid(main._match) and is_instance_valid(main._match._local) and main._match._local.input_enabled):
 		await get_tree().physics_frame
@@ -66,37 +64,30 @@ func _late_script() -> GDScript:
 	return script
 
 
+# From the street west of the spire: up its wall, across to the terminal and back.
 func _climb_script() -> void:
-	# Roof to the far wall.
-	_face(Vector3(0.5, 0.0, -1.0))
-	await _wait(0.8)
-	_goal = Vector3(2.6, 6.0, 11.0)
-	_at(Vector3(8.0, 6.3, 10.0))
+	_player.global_position = Vector3(-9.0, 0.05, 5.0)
+	_player.velocity = Vector3.ZERO
+	_face(Vector3(1.0, 0.0, 0.0))
 	await _wait(1.0)
-	_goal = Vector3.INF
 	await _tap(&"grab")
 	await _wait(1.0)
-	await _hold({&"move_forward": 0.6}, 0.8)
+	await _hold({&"move_forward": 1.0}, 0.6)
 	await _wait(0.8)
-	# Jump off, catch the next wall, and cross again from there.
-	_face(Vector3(-1.0, 0.2, 0.6))
-	await _wait(0.6)
+	# Jump off to the wall across the street, and cross again from there.
+	_face(Vector3(-1.0, 0.1, 0.0))
+	await _wait(0.8)
 	await _tap(&"jump")
 	await _wait(2.5)
-	_face(Vector3(-0.26, 0.3, -0.97))
+	_face(Vector3(1.0, 0.1, 0.0))
 	await _wait(0.8)
 	await _tap(&"grab")
 	await _wait(3.0)
 	# Straight up from the wall: nothing to reach.
-	_face(Vector3(-0.1, 1.0, 0.0))
+	_face(Vector3(0.1, 1.0, 0.0))
 	await _wait(0.8)
 	await _tap(&"grab")
 	await _wait(1.0)
-
-
-func _at(point: Vector3) -> void:
-	_look = point
-	_look_dir = Vector3.ZERO
 
 
 func _face(direction: Vector3) -> void:
@@ -125,27 +116,12 @@ func _hold(actions: Dictionary, seconds: float) -> void:
 func _physics_process(delta: float) -> void:
 	if not is_instance_valid(_player) or not _player.input_enabled:
 		return
-	var eye := _player.get_eye_position()
-	var dir := _look_dir.normalized() if _look_dir != Vector3.ZERO else eye.direction_to(_look)
+	var dir := _look_dir.normalized()
 	var yaw := wrapf(atan2(-dir.x, -dir.z) - _player.yaw, -PI, PI)
 	var pitch := asin(clampf(dir.y, -1.0, 1.0)) - _player.pitch
 	var motion := InputEventMouseMotion.new()
 	motion.screen_relative = Vector2(-yaw, -pitch) * (1.0 - exp(-_pace * delta)) / Settings.look_scale(false)
 	_player._unhandled_input(motion)
-	if _goal.is_finite():
-		var to := _goal - _player.global_position
-		var wish := (Vector3(to.x, 0.0, to.z) * 1.6).limit_length().rotated(Vector3.UP, -_player.yaw)
-		_axis(&"move_right", wish.x)
-		_axis(&"move_left", -wish.x)
-		_axis(&"move_back", wish.z)
-		_axis(&"move_forward", -wish.z)
-
-
-func _axis(action: StringName, value: float) -> void:
-	if value > 0.02:
-		Input.action_press(action, minf(value, 1.0))
-	else:
-		Input.action_release(action)
 
 
 # After the player and the arms have moved this tick.

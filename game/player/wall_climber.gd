@@ -88,7 +88,7 @@ var _departure_rid: RID
 var _departure_normal: Vector3
 var _departure_plane: float # where the face just left lies along that normal
 var _departure_guard: float
-var _recharge: float
+var _recharge: float # until the next dash
 var _auto_lock: float
 var _launch_time: float
 var _launch_velocity: Vector3
@@ -199,7 +199,7 @@ func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 	_recharge = maxf(0.0, _recharge - delta)
 	_auto_lock = maxf(0.0, _auto_lock - delta)
 	_departure_guard = maxf(0.0, _departure_guard - delta)
-	player.transfer_ready = 1.0 - _recharge / Tuning.TRANSFER_RECHARGE
+	player.transfer_ready = 1.0 - _recharge / Tuning.DASH_RECHARGE
 	player.wall_ctx = ""
 	clear_marker()
 
@@ -252,8 +252,7 @@ func rig_step(player, cmd: PlayerCommand, delta: float) -> bool:
 			_attach(player, near)
 			_show_wall_context(player)
 			return true
-		if is_zero_approx(_recharge):
-			return _begin_transfer(player, null, delta)
+		return _begin_transfer(player, null, delta)
 	var shown := aimed if aimed else near
 	if shown:
 		player.wall_ctx = "GRAB"
@@ -288,15 +287,18 @@ func _step_wall(player, cmd: PlayerCommand, delta: float) -> bool:
 		if way.is_zero_approx():
 			way = player.get_horizontal_move(cmd.move)
 		if way.length() >= Tuning.WALL_INPUT_MIN:
-			_begin_under_dash(player, way.normalized(), cmd.move)
-			return _step_under_dash(player, delta)
-		# The tick ends here: the floor last stood on must not turn this press into a jump.
-		_leave_wall(player)
-		player.velocity = Vector3.ZERO
-		return true
+			if is_zero_approx(_recharge):
+				_begin_under_dash(player, way.normalized(), cmd.move)
+				return _step_under_dash(player, delta)
+			jump = false # still recharging: the claws stay in
+		else:
+			# The tick ends here: the floor last stood on must not turn this press into a jump.
+			_leave_wall(player)
+			player.velocity = Vector3.ZERO
+			return true
 	if jump and side != 0.0:
-		# With no room to go anywhere the dash is refused and the claws stay in.
-		if _dash_room(player, side):
+		# While recharging, or with no room to go anywhere, the dash is refused and the claws stay in.
+		if is_zero_approx(_recharge) and _dash_room(player, side):
 			_begin_dash(player, side)
 			return _step_dash(player, delta)
 		jump = false
@@ -307,7 +309,7 @@ func _step_wall(player, cmd: PlayerCommand, delta: float) -> bool:
 		_begin_launch(player)
 		# Ignore nearby faces on the departure tick. The next tick can auto-attach.
 		return _step_launch(player, delta, false)
-	if grab and is_zero_approx(_recharge) and _mantle_path.is_empty() and not _rounding_corner:
+	if grab and _mantle_path.is_empty() and not _rounding_corner:
 		return _begin_transfer(player, null, delta)
 	if not _mantle_path.is_empty():
 		_move_mantle(player, delta)
@@ -603,6 +605,7 @@ func _begin_under_dash(player, way: Vector3, input: Vector2) -> void:
 	_carry_way = Vector3.ZERO
 	player.mode = player.Mode.TRANSFER
 	_dash_time = Tuning.WALL_DASH_DURATION
+	_spend_dash(player)
 
 
 func _step_under_dash(player, delta: float) -> bool:
@@ -1255,7 +1258,7 @@ func _reach_wall(player, pose: Transform3D, normal: Vector3) -> WallHit:
 
 
 func _find_destination(player, verify: bool = false) -> WallHit:
-	if not is_zero_approx(_recharge) or not _mantle_path.is_empty() or not _swing.is_empty():
+	if not _mantle_path.is_empty() or not _swing.is_empty():
 		return null
 	var eye: Vector3 = player.get_eye_position()
 	var aim: Vector3 = player.get_aim_direction()
@@ -1433,8 +1436,6 @@ func _begin_transfer(player, target: WallHit, delta: float) -> bool:
 	if target:
 		player.arm_target = target.point
 		_landing_feet = target.feet
-		_recharge = Tuning.TRANSFER_RECHARGE
-		player.transfer_ready = 0.0
 		player.mode = player.Mode.TRANSFER
 	else:
 		player.arm_target = eye + player.get_aim_direction() * Tuning.TRANSFER_REACH
@@ -1676,6 +1677,12 @@ func _begin_dash(player, side: float) -> void:
 	_departure_guard = Tuning.WALL_DASH_DURATION
 	_was_grounded = false
 	_launch_velocity = velocity
+	_spend_dash(player)
+
+
+func _spend_dash(player) -> void:
+	_recharge = Tuning.DASH_RECHARGE
+	player.transfer_ready = 0.0
 
 
 func _step_dash(player, delta: float) -> bool:

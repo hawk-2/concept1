@@ -10,8 +10,7 @@ const Player = preload("res://player/player.gd")
 const PlayerCommand = preload("res://player/player_command.gd")
 const PLAYER := preload("res://player/player.tscn")
 const ARENA := preload("res://arena/arena.tscn")
-const LAYOUT := "res://arena/maps/%s_layout.gd"
-const LOOK := "res://arena/looks/%s/%s_look.gd"
+const Maps = preload("res://arena/maps/maps.gd")
 const RifleView = preload("res://combat/rifle_view.gd")
 const WeaponGrips = preload("res://combat/weapons/body_grips.gd")
 # Where each gun ends on a body, by Tuning.Weapon.
@@ -38,26 +37,26 @@ enum Cam { CHASE_A, CHASE_B, SIDE, WIDE, SCRIPT }
 
 # A climber's places on each map: a point on the wall and the way it faces.
 const SPOTS := {
-	"ruin": {
-		"climb": [Vector3(0.0, 1.4, 4.0), Vector3.BACK],
-		"corner": [Vector3(3.1, 7.4, 4.0), Vector3.BACK],
-		"from": [Vector3(-2.6, 4.6, 4.0), Vector3.BACK], # C3 across the street to D3
-		"to": [Vector3(1.8, 4.4, 8.0), Vector3.FORWARD],
-		"mantle": [Vector3(1.0, 4.0, 8.0), Vector3.FORWARD], # D3 roof
-	},
-	"cyber": {
+	"concrete": {
 		"climb": [Vector3(-6.5, 1.4, -1.0), Vector3.LEFT],
 		"corner": [Vector3(-6.5, 6.0, 5.4), Vector3.LEFT],
 		"from": [Vector3(-6.5, 6.0, -1.0), Vector3.LEFT], # Spire across to the terminal, below InnerBridge
 		"to": [Vector3(-13.5, 6.0, -1.0), Vector3.RIGHT],
 		"mantle": [Vector3(-13.5, 4.0, 4.5), Vector3.RIGHT],
 	},
+	"neon": {
+		"climb": [Vector3(13.0, 1.4, -16.0), Vector3.LEFT],
+		"corner": [Vector3(13.0, 4.0, -14.6), Vector3.LEFT],
+		"from": [Vector3(33.5, 3.0, -40.0), Vector3.LEFT], # the corner wing across to the A4 block
+		"to": [Vector3(26.5, 3.0, -40.0), Vector3.RIGHT],
+		"mantle": [Vector3(-33.5, 4.0, -16.0), Vector3.RIGHT],
+	},
 }
 
 # Set before the film enters the tree; the command line can set them too.
 var reel := false
 var seconds := 0.0
-var map := "cyber"
+var map := Maps.DEFAULT
 var seed_number := 0 # another number, another fight
 var stills := "" # a path with %d in it: take the four side pictures there and leave
 var quiet := false # the test reads the stats instead of the screen
@@ -115,7 +114,7 @@ func _ready() -> void:
 		if arg == "--film-reel":
 			reel = true
 		elif arg.begins_with("--film-map="):
-			map = arg.get_slice("=", 1)
+			map = Maps.id(arg.get_slice("=", 1))
 		elif arg.begins_with("--film-seed="):
 			seed_number = arg.get_slice("=", 1).to_int()
 		elif arg.begins_with("--film-stills="):
@@ -123,10 +122,8 @@ func _ready() -> void:
 		elif arg.begins_with("--film-seconds="):
 			seconds = arg.get_slice("=", 1).to_float()
 	seed(7 + seed_number)
-	if not map.is_valid_ascii_identifier() or not ResourceLoader.exists(LAYOUT % map):
-		push_error("No such map: " + map)
-		map = "ruin"
-	_layout = load(LAYOUT % map)
+	map = Maps.id(map)
+	_layout = Maps.layout(map)
 	Engine.physics_jitter_fix = 0.0
 	Net.my_slot = -1
 	var arena := ARENA.instantiate()
@@ -138,8 +135,7 @@ func _ready() -> void:
 	_wide_spot = _wide_spots[0]
 	_eye = _wide_spot
 	if DisplayServer.get_name() != "headless":
-		var look: RefCounted = (load(LOOK % [map, map]) as Script).new()
-		look.apply(arena)
+		Maps.dress(arena, map)
 	add_child(_effects)
 	add_child(_audio)
 	add_child(_hit_fx)
@@ -494,7 +490,7 @@ func drill(distance: float, dry: bool) -> void:
 	# A new match, so both are alive and the score cannot end it under them.
 	server.rules._start(false)
 	await _until(func() -> bool: return Net.match_state.get("phase") == "playing", 2.0)
-	var mark: Vector3 = _layout.SPAWNS[0] if map == "cyber" else Vector3(0.0, 0.0, 6.0)
+	var mark: Vector3 = _layout.SPAWNS[0]
 	for slot in 2:
 		var way := 1.0 if slot == 0 else -1.0
 		bots[slot].scripted = true
@@ -512,7 +508,7 @@ func wall_drills() -> void:
 	var up := _climber_slot()
 	var bot := bots[up]
 	var moves: Dictionary = stats.moves[up]
-	var spots: Dictionary = SPOTS[map]
+	var spots: Dictionary = SPOTS[Maps.resolve(map)]
 	for fighter in bots:
 		fighter.scripted = true
 		fighter.armed = false
@@ -535,7 +531,7 @@ func wall_drills() -> void:
 func _hear_arms(slot: int) -> void:
 	var player := copies[slot]
 	var move := _movement[slot]
-	var surface := 2 if map == "cyber" else 0
+	var surface := Maps.surface(map)
 	# Where the arms are drawn they say exactly where and when a claw lands.
 	var arms := player.get_node_or_null(^"ClimberArms")
 	if arms != null and arms.has_signal(&"claw_planted") and _claws_wired[slot] != arms:
@@ -819,7 +815,7 @@ func _take_stills(path: String) -> void:
 		bot.armed = false
 		bot.enter("hold")
 	_place(1 - up, _layout.SPAWNS[1 - up], 0.0)
-	var spots: Dictionary = SPOTS.get(map, SPOTS.ruin)
+	var spots: Dictionary = SPOTS[Maps.resolve(map)]
 	_picked = Cam.SIDE
 	_cut_to(Cam.SIDE)
 	Engine.time_scale = 1.0
@@ -881,126 +877,6 @@ func _log_arm(up: int) -> void:
 		await get_tree().physics_frame
 
 
-# One claw plant after another from the side, slowed right down.
-func _claw_plant(up: int) -> void:
-	_say("claw plant")
-	_cut_to(Cam.SIDE)
-	await _wait(0.3)
-	Engine.time_scale = 0.1
-	bots[up].enter("climb")
-	await _wait(3.6)
-	bots[up].enter("hold")
-	Engine.time_scale = 1.0
-
-
-func _shots_of(slot: int, kind: String) -> int:
-	return (stats.weapons[slot].get(kind, [0]) as Array)[0]
-
-
-# Keeps the trigger live until this bot has used the weapon once more.
-func _fire_once(slot: int, kind: String, limit: float, count := 1) -> void:
-	var goal := _shots_of(slot, kind) + count
-	bots[slot].armed = true
-	await _until(func() -> bool: return _shots_of(slot, kind) >= goal, limit)
-	bots[slot].armed = false
-
-
-# A close shot of one fighter's hands, from in front and to the side.
-func _hands_shot(slot: int, eye: Vector3, fov: float) -> void:
-	_script_pose = func() -> Array:
-		var at := copies[slot].view_position() + Vector3.UP * 1.15
-		return [_pull_in(at, at + eye), at, fov]
-	_cut_to(Cam.SCRIPT)
-
-
-# The pistol, the knife, then the sniper: one body shot and one to the head. `from` is the west end of an open
-# stretch of street running east.
-func _weapons(shooter: int, other: int, from: Vector3) -> void:
-	for slot in 2:
-		bots[slot].scripted = true
-		bots[slot].armed = false
-		bots[slot].enter("duel")
-		bots[slot].steady = true
-		server.rules.lives[slot].health = Duel.MAX_HEALTH
-	var bot := bots[shooter]
-	var east := func(metres: float) -> Vector3: return from + Vector3(metres, 0.0, 0.0)
-
-	_say("pistol")
-	_place(shooter, east.call(7.0), PI * 0.5)
-	_place(other, east.call(0.0), -PI * 0.5)
-	_hands_shot(shooter, Vector3(-1.7, 0.35, -1.7), 42.0)
-	Engine.time_scale = 1.0
-	await _wait(0.8)
-	Engine.time_scale = 0.4
-	bot.force_weapon = 1
-	await _wait(1.2)
-	await _fire_once(shooter, "pistol", 3.0, 2)
-	await _wait(0.6)
-
-	_say("knife")
-	Engine.time_scale = 1.0
-	_place(shooter, east.call(5.2), PI * 0.5)
-	_place(other, east.call(3.4), -PI * 0.5)
-	_hands_shot(shooter, Vector3(-0.7, 0.45, -2.2), 46.0)
-	bot.force_weapon = 0
-	await _wait(0.5)
-	Engine.time_scale = 0.35
-	bot.force_weapon = 2
-	await _wait(1.3)
-	await _fire_once(shooter, "knife", 3.0)
-	await _wait(1.2)
-
-	_say("sniper")
-	Engine.time_scale = 1.0
-	bot.force_weapon = -1
-	bot.primary = Tuning.Weapon.SNIPER
-	_place(shooter, east.call(0.0), -PI * 0.5)
-	_place(other, east.call(11.0), PI * 0.5)
-	for slot in 2:
-		server.rules.lives[slot].health = Duel.MAX_HEALTH
-	bot.force_weapon = 0
-	_script_pose = func() -> Array:
-		var a := copies[shooter].view_position() + Vector3.UP * 1.3
-		var b := copies[other].view_position() + Vector3.UP * 1.2
-		return [_pull_in(a, a + Vector3(-1.5, 0.55, 2.1)), a.lerp(b, 0.35), 46.0]
-	_cut_to(Cam.SCRIPT)
-	await _wait(1.4)
-	bot.aim_head = 0
-	Engine.time_scale = 0.35
-	await _fire_once(shooter, "sniper", 6.0)
-	_say("sniper hit")
-	await _wait(1.0)
-
-	_say("headshot")
-	bot.force_weapon = -1
-	_script_pose = func() -> Array:
-		var at := copies[other].view_position() + Vector3.UP * 1.35
-		return [_pull_in(at, at + Vector3(-1.6, 0.35, 2.0)), at, 44.0]
-	_cut_to(Cam.SCRIPT)
-	bot.aim_head = 1
-	Engine.time_scale = 0.2
-	await _wait(0.6)
-	var kills: int = stats.kills
-	await _fire_once(shooter, "sniper", 8.0)
-	_say("headshot kill" if stats.kills > kills else "no headshot kill")
-	await _wait(0.5)
-	_watch_fall(other)
-	Engine.time_scale = 0.35
-	await _wait(1.4)
-	# The shooter with the sniper while the loser respawns.
-	_hands_shot(shooter, Vector3(1.6, 0.4, 1.9), 46.0)
-	Engine.time_scale = 1.0
-	await _wait(1.2)
-	Engine.time_scale = 1.0
-	bot.primary = Tuning.Weapon.RIFLE
-	for slot in 2:
-		bots[slot].aim_head = -1
-		bots[slot].steady = false
-		bots[slot].force_weapon = -1
-		bots[slot].enter("hold")
-	await _until(func() -> bool: return sims[0].alive and sims[1].alive, 6.0)
-
-
 # A firefight to the death: the shots follow whoever is about to die.
 func _last_fight(jet: int, up: int, jet_at: Vector3, up_at: Vector3, side: Vector3) -> void:
 	_say("fight")
@@ -1059,7 +935,7 @@ func _last_fight(jet: int, up: int, jet_at: Vector3, up_at: Vector3, side: Vecto
 func _city_reel(jet: int, up: int) -> void:
 	var climber := bots[up]
 	var sim := sims[up]
-	var spots: Dictionary = SPOTS.cyber
+	var spots: Dictionary = SPOTS[Maps.resolve(map)]
 	_place(jet, _layout.SPAWNS[0], 0.0)
 
 	_say("climb")
@@ -1079,7 +955,7 @@ func _city_reel(jet: int, up: int) -> void:
 	Engine.time_scale = 1.0
 	_script_pose = func() -> Array:
 		var at := copies[up].view_position() + Vector3.UP
-		var eye := Vector3(-9.4, at.y + 0.5, at.z + 5.0)
+		var eye := Vector3(lerpf(spots.from[0].x, spots.to[0].x, 0.41), at.y + 0.5, at.z + 5.0)
 		return [_pull_in(at, eye), at, 60.0]
 	_cut_to(Cam.SCRIPT)
 	await _wait(0.7)
@@ -1134,134 +1010,4 @@ func _play_reel() -> void:
 		bot.armed = false
 		bot.enter("hold")
 	_log_arm(up)
-	if map == "cyber":
-		await _city_reel(jet, up)
-		return
-	_place(jet, _layout.SPAWNS[0], 0.0)
-
-	# Straight up a wall, seen along it. C3's south face, with the street behind.
-	_place(up, Vector3(0.0, 0.0, 4.55), 0.0)
-	climber.enter("approach")
-	climber.goal = Vector3(0.0, 1.4, 4.0)
-	_script_pose = func() -> Array:
-		var at := copies[up].view_position() + Vector3.UP
-		return [Vector3(at.x + 3.8, at.y + 0.2, 4.95), at, 50.0]
-	_cut_to(Cam.SCRIPT)
-	Engine.time_scale = 0.5
-	await _until(func() -> bool: return sim.mode == Player.Mode.WALL, 2.0)
-	await _wait(0.8)
-	_say("climb")
-	for burst in 3:
-		climber.enter("climb")
-		var from := sim.global_position.y
-		await _until(func() -> bool: return sim.global_position.y > from + 1.7, 1.0)
-		climber.enter("hold")
-		await _wait(0.7)
-
-	await _claw_plant(up)
-
-	# A slow full turn while holding on.
-	_say("turn")
-	Engine.time_scale = 1.0
-	_shot_of(up, Vector3(1.9, 0.5, 2.6), 54.0, true)
-	climber.enter("face")
-	var began := _clock
-	while _clock - began < 5.0:
-		var angle := TAU * minf((_clock - began) / 4.6, 1.0)
-		climber.goal = Vector3.FORWARD.rotated(Vector3.UP, angle)
-		await get_tree().physics_frame
-	await _wait(0.4)
-
-	# Round the corner onto the east face.
-	_say("corner")
-	_place(up, Vector3(1.6, 4.0, 4.45), 0.0)
-	climber.enter("approach")
-	climber.goal = Vector3(1.6, 5.0, 4.0)
-	_script_pose = func() -> Array:
-		return [Vector3(7.3, 6.0, 7.1), Vector3(3.6, 4.8, 3.6), 46.0]
-	_cut_to(Cam.SCRIPT)
-	await _until(func() -> bool: return sim.mode == Player.Mode.WALL, 2.0)
-	await _wait(0.8)
-	Engine.time_scale = 0.22
-	climber.enter("corner")
-	climber.side = 1.0
-	await _until(func() -> bool: return sim.wall_n.x > 0.9, 4.0)
-	await _wait(1.0)
-	_say("cornered")
-
-	# Across the street to another wall, in slow motion.
-	Engine.time_scale = 1.0
-	_place(up, Vector3(-2.6, 3.6, 4.45), 0.0)
-	climber.enter("approach")
-	climber.goal = Vector3(-2.6, 4.6, 4.0)
-	_script_pose = func() -> Array:
-		var at := copies[up].view_position() + Vector3.UP
-		return [Vector3(at.x - 4.6, at.y + 0.9, 6.1), at, 62.0]
-	_cut_to(Cam.SCRIPT)
-	await _until(func() -> bool: return sim.mode == Player.Mode.WALL, 2.0)
-	await _wait(0.5)
-	_say("transfer")
-	Engine.time_scale = 0.1
-	climber.enter("transfer")
-	climber.goal = Vector3(1.8, 4.4, 8.0)
-	await _until(func() -> bool: return sim.mode == Player.Mode.WALL and sim.wall_n.z < -0.9, 9.0)
-	await _wait(0.9)
-
-	# Off that wall with a jump, caught by the one opposite.
-	_say("wall jump")
-	Engine.time_scale = 0.3
-	climber.enter("leap")
-	await _until(func() -> bool: return sim.mode == Player.Mode.WALL and sim.wall_n.z > 0.9, 4.0)
-	await _wait(0.6)
-
-	# Up to the lip and over it.
-	_say("mantle")
-	Engine.time_scale = 1.0
-	_place(up, Vector3(1.0, 8.4, 4.45), 0.0)
-	climber.enter("approach")
-	climber.goal = Vector3(1.0, 9.6, 4.0)
-	_script_pose = func() -> Array:
-		return [Vector3(5.2, 13.5, 7.0), Vector3(1.0, 11.8, 3.8), 46.0]
-	_cut_to(Cam.SCRIPT)
-	await _until(func() -> bool: return sim.mode == Player.Mode.WALL, 2.0)
-	await _wait(0.4)
-	Engine.time_scale = 0.2
-	climber.enter("top")
-	await _until(func() -> bool: return sim.mode != Player.Mode.WALL, 4.0)
-	climber.enter("hold")
-	await _wait(0.9)
-	_say("over")
-
-	await _weapons(up, jet, Vector3(-9.0, 0.0, 6.0))
-
-	# Cross the silo beside its switchgear and come down onto the next roof.
-	Engine.time_scale = 0.6
-	_place(up, _layout.SPAWNS[1], PI)
-	var pilot := sims[jet]
-	_place(jet, Vector3(2.8, 6.05, 12.0), 0.0)
-	_shot_of(jet, Vector3(4.2, 1.2, 2.6), 62.0, true)
-	await _wait(0.6)
-	_say("take off")
-	flyer.enter("takeoff")
-	await _until(func() -> bool: return pilot.mode == Player.Mode.FLY, 2.0)
-	flyer.enter("rise")
-	flyer.goal = Vector3(2.8, 13.0, 12.0)
-	await _until(func() -> bool: return pilot.global_position.y > 12.6, 2.0)
-	_say("cruise")
-	_shot_of(jet, Vector3(5.5, 1.8, -0.8), 66.0, true)
-	flyer.enter("cruise")
-	flyer.goal = Vector3(2.8, 13.0, -6.0)
-	await _until(func() -> bool: return pilot.global_position.z < -5.0, 3.0)
-	_say("dive")
-	flyer.enter("dive")
-	flyer.goal = Vector3(2.8, 6.0, -12.0)
-	await _until(func() -> bool: return pilot.global_position.y < 9.0, 2.0)
-	_say("land")
-	_shot_of(jet, Vector3(4.0, 1.4, 2.4), 62.0, true)
-	flyer.enter("land")
-	flyer.goal = Vector3(2.8, 6.0, -13.0)
-	await _until(func() -> bool: return pilot.mode == Player.Mode.GROUND, 3.0)
-	flyer.enter("hold")
-	await _wait(1.0)
-
-	await _last_fight(jet, up, Vector3(-11.0, 0.0, 6.0), Vector3(9.0, 0.0, 6.0), Vector3(-3.6, 1.3, 1.1))
+	await _city_reel(jet, up)

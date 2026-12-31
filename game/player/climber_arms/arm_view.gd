@@ -6,6 +6,7 @@ const Solver = preload("res://player/climber_arms/arm_solver.gd")
 const Rig = preload("res://player/climber_arms/arm_rig.gd")
 const Fade = preload("res://player/climber_arms/arm_fade.gd")
 const ModelSet = preload("res://player/body/model_set.gd")
+const Colors = preload("res://player/body/colors.gd")
 # The set chosen by ModelSet.PLATED.
 const MODEL: PackedScene = preload("res://player/climber_arms/climber_arms_plated.glb") if ModelSet.PLATED else preload("res://player/climber_arms/climber_arms.glb")
 const SOLID := preload("res://player/climber_arms/arm.gdshader")
@@ -14,16 +15,6 @@ const DEPTH := preload("res://player/climber_arms/arm_depth.gdshader")
 const Z_CLIP := 0.25
 # A reaching arm is not drawn nearer to the eye than this: its housings would block the view.
 const NEAR_CUT := 0.3
-# The bodies' colour sets (art_concept/godot/c4.gd), under the same parameter names.
-const SCHEMES := [
-	{"armor_color": Color(0.055, 0.056, 0.064), "plate_color": Color(0.026, 0.0265, 0.031), "accent_color": Color(0.24, 0.002, 0.004),
-		"edge_color": Color(0.50, 0.52, 0.58), "mech_color": Color(0.016, 0.016, 0.018), "line_color": Color(0.15, 0.155, 0.17),
-		"steel_color": Color(0.24, 0.25, 0.27), "glow_color": Color(1.0, 0.03, 0.015), "armor_metal": 0.35, "armor_rough": 0.42,
-		"plate_rough": 0.46, "glow_energy": 2.6, "edge_gain": 1.0, "rim_gain": 0.10},
-	{"armor_color": Color(0.50, 0.515, 0.55), "plate_color": Color(0.20, 0.215, 0.25), "accent_color": Color(0.0, 0.115, 0.30),
-		"edge_color": Color(0.86, 0.88, 0.92), "mech_color": Color(0.022, 0.024, 0.030), "line_color": Color(0.012, 0.013, 0.017),
-		"steel_color": Color(0.26, 0.28, 0.32), "glow_color": Color(0.004, 0.11, 1.0), "armor_metal": 0.15, "armor_rough": 0.42,
-		"plate_rough": 0.44, "glow_energy": 2.4, "edge_gain": 0.8, "rim_gain": 0.0}]
 # Booster flame and the light it throws, per set, as on the bodies.
 const FLAMES := [Color(1.0, 0.42, 0.16), Color(0.35, 0.62, 1.0)]
 # The booster nozzle on the knuckle, in body space around the shoulder.
@@ -120,9 +111,9 @@ func _ready() -> void:
 	set_scheme(0)
 
 
-## 0: red and black. 1: blue and white.
-func set_scheme(index: int) -> void:
-	var colours: Dictionary = SCHEMES[index]
+## Lights: 0 red, 1 blue. Plates: 0 black, 1 white.
+func set_scheme(index: int, armour := 0) -> void:
+	var colours := Colors.of(index, armour)
 	var flame: Color = FLAMES[index]
 	_fire.albedo_color = Color(flame, 0.85)
 	_shine.set_color(0, Color(flame, 0.55))

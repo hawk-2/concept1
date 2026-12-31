@@ -7,7 +7,7 @@ const SOUNDS := {
 	&"concrete": {&"bed": preload("res://audio/environment/concrete_bed.wav"),
 		&"tail": preload("res://audio/environment/concrete_tail.wav"),
 		&"slap": preload("res://audio/environment/concrete_slap.wav")},
-	&"grid": {&"bed": preload("res://audio/environment/grid_bed.wav"),
+	&"neon": {&"bed": preload("res://audio/environment/grid_bed.wav"),
 		&"tail": preload("res://audio/environment/grid_tail.wav"),
 		&"slap": preload("res://audio/environment/grid_slap.wav")},
 }

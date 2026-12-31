@@ -7,6 +7,7 @@ signal eliminated(victim: int, killer: int)
 signal ammo_changed(slot: int, ammo: int, weapon: int)
 
 const Tuning = preload("res://core/tuning.gd")
+const Maps = preload("res://arena/maps/maps.gd")
 const MAX_HEALTH := 150
 const Weapon = Tuning.Weapon
 const DAMAGE: int = Tuning.WEAPONS[Weapon.RIFLE].damage
@@ -18,7 +19,7 @@ const KNIVES := [Weapon.KNIFE, Weapon.KNIFE_HEAVY]
 const SHOT_TOLERANCE := 0.08
 const SCORE_LIMIT := 5
 const TARGET_SLOT := 2
-const DEFAULT_MAP := "ruin"
+const DEFAULT_MAP := Maps.DEFAULT
 
 enum Shot { ACCEPTED, PHASE, WEAPON, DRAW, RELOAD, EMPTY, INTERVAL }
 
@@ -60,9 +61,7 @@ var _next_update: float = 0.0
 
 func configure(args: Dictionary) -> void:
 	state.practice = args.has("practice")
-	# The name becomes part of a file path.
-	var map: String = args.get("map", DEFAULT_MAP)
-	state.map = map if map.is_valid_ascii_identifier() else DEFAULT_MAP
+	state.map = Maps.id(args.get("map", DEFAULT_MAP))
 	_countdown = _duration(args, "countdown", 3.0)
 	_match_time = _duration(args, "match-time", 240.0)
 	_respawn = _duration(args, "respawn", 3.0)

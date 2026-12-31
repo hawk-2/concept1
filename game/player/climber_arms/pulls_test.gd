@@ -1,8 +1,9 @@
 extends Node
 ## The arms move the body: drives the film's climber up walls and across streets and checks the claws.
-## godot --headless --path game res://player/climber_arms/pulls_test.tscn  (--film-map=cyber for the city)
+## godot --headless --path game res://player/climber_arms/pulls_test.tscn  (--film-map=neon for the other environment)
 
 const FILM := preload("res://film/film.tscn")
+const Maps = preload("res://arena/maps/maps.gd")
 const BackArms = preload("res://player/body/back_arms.gd")
 const Player = preload("res://player/player.gd")
 const Solver = preload("res://player/climber_arms/arm_solver.gd")
@@ -47,8 +48,7 @@ func _ready() -> void:
 
 
 func _run() -> void:
-	var look: RefCounted = (load(film.LOOK % [film.map, film.map]) as Script).new()
-	look.apply(film.get_children().filter(func(n: Node) -> bool: return n.has_method("get") and n.get("layout") != null)[0])
+	Maps.dress(film.get_children().filter(func(n: Node) -> bool: return n.has_method("get") and n.get("layout") != null)[0], film.map)
 	await film._until(func() -> bool: return Net.match_state.get("phase") == "playing", 5.0)
 	var up: int = film._climber_slot()
 	sim = film.sims[up]
@@ -57,7 +57,7 @@ func _run() -> void:
 		bot.armed = false
 		bot.enter("hold")
 	film._place(1 - up, Vector3(-18.0, 0.0, -18.0), 0.0)
-	var spots: Dictionary = film.SPOTS.get(film.map, film.SPOTS.ruin)
+	var spots: Dictionary = film.SPOTS[film.Maps.resolve(film.map)]
 	var climber = film.bots[up]
 
 	await film._take_wall(up, spots.climb)
@@ -98,7 +98,6 @@ func _run() -> void:
 	_check(_reach < 0.03, "a claw tip reaches arm_target by the end of the reach (worst %.1f cm)" % (_reach * 100.0))
 	_check(_bare <= _walled / 50, "a claw on the wall while hanging or moving on it (%d of %d ticks bare)" % [_bare, _walled])
 	_check(_through > -0.02, "no arm passes through the trunk (least room %.1f cm)" % (_through * 100.0))
-	_check_windows()
 	_usec.sort()
 	var total := 0
 	for each in _usec:
@@ -179,39 +178,6 @@ func _off(tip: Vector3, normal: Vector3) -> float:
 		if not drawn.is_empty():
 			at = drawn.position
 	return absf((tip - at).dot(normal))
-
-
-# Aimed into a window, a claw takes what is drawn there or beside it, never the bare box face.
-func _check_windows() -> void:
-	var solver: Solver = driver._solver
-	var tried := 0
-	var worst := 0.0
-	var proud := 0.0 # how far the box face itself would have left the claw off
-	for body: Node in film.find_children("*", "StaticBody3D", true, false):
-		if not body.has_meta(Solver.OPENINGS) or not body.has_meta(Solver.SKIN) or tried >= 40:
-			continue
-		var faces: Array = body.get_meta(Solver.OPENINGS)
-		for side in 4:
-			var face: Array = faces[side]
-			for rect: Rect2 in (face[2] as Array).slice(0, 2):
-				var local: Vector3 = (face[0] as Vector3) + (face[1] as Vector3) * rect.get_center().x + Vector3.UP * rect.get_center().y
-				var want: Vector3 = (body as Node3D).to_global(local)
-				var normal: Vector3 = (body as Node3D).global_basis * [Vector3.BACK, Vector3.RIGHT, Vector3.FORWARD, Vector3.LEFT][side]
-				var hit := sim.get_world_3d().direct_space_state.intersect_ray(
-					PhysicsRayQueryParameters3D.create(want + normal * 0.6, want - normal * 0.6, Tuning.LEVEL_MASK))
-				if hit.is_empty() or hit.collider != body:
-					continue
-				solver.rays = 0
-				var hold := Solver.Hold.new()
-				solver.machine._grab_near(solver, 0, want, normal, Vector3.UP.cross(normal).normalized(), hit, hold)
-				tried += 1
-				# From the face plane inwards: a ray begun inside the box would miss a deep window.
-				var skin: TriangleMesh = hold.collider.get_meta(Solver.SKIN)
-				var drawn := skin.intersect_segment(hold.point + normal * 0.3, hold.point - normal * 2.0)
-				worst = maxf(worst, 1.0 if drawn.is_empty() else absf(((drawn.position as Vector3) - hold.point).dot(normal) - hold.lift))
-				proud = maxf(proud, _off(hit.position, normal))
-	# The city map has no openings to aim into.
-	_check((tried > 0 or film.map != "ruin") and worst < 0.03, "aimed into %d windows, claws sit on the drawn surface (worst %.1f cm; the box face is up to %.1f cm off)" % [tried, worst * 100.0, proud * 100.0])
 
 
 func _check(condition: bool, what: String) -> void:

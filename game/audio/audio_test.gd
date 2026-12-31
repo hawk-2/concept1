@@ -684,9 +684,9 @@ func _check_knife() -> void:
 func _check_environments() -> void:
 	var cue := MoveAudio.Cue
 	var guns := GunSpy.new()
-	guns.set_environment(&"grid") # before _ready, as a caller may
+	guns.set_environment(&"neon") # before _ready, as a caller may
 	add_child(guns)
-	_check(Place.current == &"grid" and guns._bed.playing, "an environment asked for early is applied")
+	_check(Place.current == &"neon" and guns._bed.playing, "an environment asked for early is applied")
 	var spy := Spy.new()
 	add_child(spy)
 	spy._build_voices()
